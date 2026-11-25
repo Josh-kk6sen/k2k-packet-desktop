@@ -140,7 +140,7 @@ async fn handle_read_failure(
 /// strips the command byte, and feeds each AX.25 payload to the state
 /// machine.
 fn spawn_kiss_reader(
-    reader: tokio::net::tcp::OwnedReadHalf,
+    reader: impl tokio::io::AsyncRead + Unpin + Send + 'static,
     client: Arc<Mutex<session::TcpClient>>,
     app_handle: crate::app::Out,
     conn_id: String,
@@ -596,7 +596,7 @@ pub async fn kiss_connect_impl(
         host,
         port,
         session::Protocol::KISS,
-        writer,
+        session::ClientStream::Tcp(writer),
         callsign,
         ssid,
         &out_handle(&app_handle),
@@ -638,6 +638,18 @@ pub async fn kiss_connect_impl(
     }
 
     // Register the connection in global state
+    finish_connect(state, &app_handle, id, client_arc).await
+}
+
+/// Shared tail of every KISS-derived connect (TCP or serial): register the
+/// client, start the beacon timer, tell the frontend. The transports differ
+/// only in how the byte stream is opened, so this lives in exactly one place.
+async fn finish_connect(
+    state: &session::AppState,
+    app_handle: &crate::app::Out,
+    id: String,
+    client_arc: Arc<Mutex<session::TcpClient>>,
+) -> Result<(), String> {
     {
         let mut core = state.core.lock().await;
         let conns = &mut core.connections;
@@ -658,6 +670,222 @@ pub async fn kiss_connect_impl(
     let _ = app_handle.emit("tnc-connected", serde_json::json!({ "id": id }));
 
     Ok(())
+}
+
+// ── Serial KISS (local hardware TNC) ─────────────────────
+
+/// Connection ids whose session actually put the TNC into KISS.
+///
+/// Disconnect must decide from what this connection did, not from the current
+/// value of the setting: the user can toggle "put TNC in KISS on connect" while
+/// connected, and a session that never entered KISS must not have exit bytes
+/// written into its terminal session.
+fn kiss_entered() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    SET.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+/// Connect to a hardware TNC on a serial port and speak KISS to it.
+///
+/// `enter_kiss` runs the TNC setup script first (the padded `KISS_EXIT` frame,
+/// then `INTFACE KISS` + `RESET`), which is what a Kantronics/Kenwood TNC needs
+/// before it will accept binary KISS frames. With it off, the port is opened
+/// and read raw — for a TNC already sitting in KISS.
+pub async fn serial_connect_impl(
+    state: &session::AppState,
+    app_handle: crate::app::Out,
+    id: String,
+    label: String,
+    device: String,
+    baud: u32,
+    callsign: String,
+    ssid: u8,
+    enter_kiss: bool,
+) -> Result<(), String> {
+    // A console session holds the port with its own reader; opening a KISS
+    // stream on the same device would have both readers stealing bytes.
+    if let Some(open_on) = crate::link::console::status().await {
+        if open_on == device {
+            return Err(format!(
+                "The TNC console is open on {device} — close it before connecting"
+            ));
+        }
+    }
+
+    // Same-endpoint guard as the TCP path: a serial device is identified by
+    // its path, so baud 0 is never used for de-duplication.
+    remove_connections_to(state, &device, 0).await;
+
+    let (mut writer, mut reader) = crate::link::serial::open(&crate::link::serial::SerialConfig {
+        path: device.clone(),
+        baud,
+    })?;
+
+    if enter_kiss {
+        crate::link::serial::enter_kiss(&mut writer, &mut reader).await?;
+        if let Ok(mut set) = kiss_entered().lock() {
+            set.insert(id.clone());
+        }
+    }
+
+    let out = out_handle(&app_handle);
+    let timing = session::KissTiming::from_settings_or_default(out.as_ref());
+
+    let client = session::TcpClient::new(
+        id.clone(),
+        label,
+        device,
+        0,
+        session::Protocol::SERIAL,
+        session::ClientStream::Serial(writer),
+        callsign,
+        ssid,
+        &out,
+        timing,
+    );
+
+    let client_arc = Arc::new(Mutex::new(client));
+
+    // The reader task is transport-agnostic; it just sees an AsyncRead.
+    let reader_handle =
+        spawn_kiss_reader(reader, client_arc.clone(), app_handle.clone(), id.clone());
+
+    {
+        let mut c = client_arc.lock().await;
+        let mut link = crate::link::kiss::KissLink::new();
+        let _ = crate::link::Link::connect(&mut link, &c.info.host, c.info.port);
+        c.link = Some(Box::new(link));
+        c.reader_handle = Some(reader_handle);
+        c.info.connected = true;
+
+        // Apply the saved TNC parameters now that the link is up.
+        let _ = kiss::send_kiss_command(&mut c, kiss::CMD_TXDELAY, timing.txdelay).await;
+        let _ = kiss::send_kiss_command(&mut c, kiss::CMD_P, timing.p).await;
+        let _ = kiss::send_kiss_command(&mut c, kiss::CMD_SLOT_TIME, timing.slot_time).await;
+    }
+
+    finish_connect(state, &app_handle, id, client_arc).await
+}
+
+/// Connect to a hardware TNC over a serial port (Tauri command).
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn connect_serial(
+    id: String,
+    label: String,
+    device: String,
+    baud: u32,
+    callsign: String,
+    ssid: u8,
+    enter_kiss: bool,
+    state: tauri::State<'_, session::AppState>,
+    app_handle: tauri::AppHandle,
+) -> Result<(), String> {
+    serial_connect_impl(
+        &state,
+        crate::app::Out::tauri(app_handle),
+        id,
+        label,
+        device,
+        baud,
+        callsign,
+        ssid,
+        enter_kiss,
+    )
+    .await
+}
+
+/// Enumerate serial ports for the settings dropdown (Tauri command).
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn list_serial_ports() -> Result<Vec<serde_json::Value>, String> {
+    list_serial_ports_impl()
+}
+
+/// Port list as `{ port, description }` — description is empty when the OS or
+/// adapter does not report one.
+pub fn list_serial_ports_impl() -> Result<Vec<serde_json::Value>, String> {
+    Ok(crate::link::serial::list_ports()
+        .into_iter()
+        .map(|(port, description)| serde_json::json!({ "port": port, "description": description }))
+        .collect())
+}
+
+// ── TNC command console (ASCII, terminal mode) ──────────
+
+/// True when a live KISS connection owns this device path.
+///
+/// Two readers on one tty silently steal each other's bytes: the KISS reader
+/// would eat the console's replies and the console would eat inbound frames.
+/// Both directions of that mistake look like "the TNC is dead", so it is
+/// refused up front instead.
+async fn serial_device_in_use(state: &session::AppState, device: &str) -> bool {
+    let clients = {
+        let core = state.core.lock().await;
+        core.connections.clone()
+    };
+    for arc in clients {
+        let c = arc.lock().await;
+        if matches!(c.protocol, session::Protocol::SERIAL) && c.info.host == device {
+            return true;
+        }
+    }
+    false
+}
+
+/// Open a command console on a serial TNC and return the text the TNC produced
+/// on the way to its prompt (banner + `cmd:`).
+pub async fn tnc_console_open_impl(
+    state: &session::AppState,
+    device: String,
+    baud: u32,
+) -> Result<String, String> {
+    if serial_device_in_use(state, &device).await {
+        return Err(format!(
+            "{device} is in use by a KISS connection — disconnect it before opening the TNC console"
+        ));
+    }
+    crate::link::console::open_path(&device, baud).await
+}
+
+/// Send one command line to the TNC console and return its reply.
+pub async fn tnc_console_send_impl(line: String) -> Result<String, String> {
+    if line.trim().is_empty() {
+        return Ok(String::new());
+    }
+    crate::link::console::send_line(&line).await
+}
+
+/// Close the console. With `enter_kiss`, the TNC is put back into KISS first.
+pub async fn tnc_console_close_impl(enter_kiss: bool) -> Result<String, String> {
+    crate::link::console::close(enter_kiss).await
+}
+
+/// Open the TNC command console (Tauri command).
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn tnc_console_open(
+    device: String,
+    baud: u32,
+    state: tauri::State<'_, session::AppState>,
+) -> Result<String, String> {
+    tnc_console_open_impl(&state, device, baud).await
+}
+
+/// Send a command line to the TNC console (Tauri command).
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn tnc_console_send(line: String) -> Result<String, String> {
+    tnc_console_send_impl(line).await
+}
+
+/// Close the TNC console (Tauri command).
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn tnc_console_close(enter_kiss: bool) -> Result<String, String> {
+    tnc_console_close_impl(enter_kiss).await
+}
+
+/// Device path if a console session is open, else null (Tauri command).
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn tnc_console_status() -> Option<String> {
+    crate::link::console::status().await
 }
 
 // ── AX.25 Connect (SABM) ────────────────────────────────
@@ -1124,6 +1352,42 @@ pub async fn kiss_disconnect(
 }
 
 pub async fn kiss_disconnect_impl(state: &session::AppState, id: String) -> Result<(), String> {
+    // A hardware TNC has no socket to close: it stays in KISS mode after we
+    // stop talking, and in KISS it ignores every ASCII command, so the port is
+    // dead to any other program (and to the next run of this app if the user
+    // turned the setup step off). Leave it as we found it — send the KISS exit
+    // sequence so it drops back to command mode.
+    {
+        let client_arc = find_client(state, &id).await;
+        if let Some(arc) = client_arc {
+            let mut c = arc.lock().await;
+            let serial = matches!(c.protocol, session::Protocol::SERIAL);
+            // Only a session that put the TNC INTO KISS may take it out again;
+            // writing the exit frame into a terminal-mode session just puts
+            // junk on the user's screen.
+            let entered_kiss = serial
+                && kiss_entered()
+                    .lock()
+                    .map(|mut set| set.remove(&id))
+                    .unwrap_or(false);
+            if serial && entered_kiss {
+                if let Some(session::ClientStream::Serial(w)) = c.stream.as_mut() {
+                    use tokio::io::AsyncWriteExt;
+                    // The padded exit frame leaves KISS; the CR wakes the command
+                    // prompt so the next program sees a live `cmd:`, not silence.
+                    let mut exit = crate::link::serial::KISS_EXIT.to_vec();
+                    exit.push(b'\r');
+                    if let Err(e) = w.write_all(&exit).await {
+                        log::warn!("serial: could not send KISS exit on disconnect: {e}");
+                    }
+                    // Give the I/O thread time to actually put the bytes on the
+                    // wire before the stream is dropped.
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                }
+            }
+        }
+    }
+
     let found = remove_connection_by_id(state, &id).await;
     if found {
         Ok(())
@@ -1189,7 +1453,7 @@ pub async fn agw_connect_impl(
         host,
         port,
         session::Protocol::AGW,
-        writer,
+        session::ClientStream::Tcp(writer),
         my_call.clone(),
         ssid,
         &out_handle(&app_handle),
@@ -2945,6 +3209,31 @@ pub async fn connect_to_server_impl(
         }
         session::Protocol::AGW => {
             agw_connect_impl(state, app_handle, id, label, host, port, callsign, ssid).await
+        }
+        // Serial TNCs carry a device path where TCP carries a host, and the
+        // baud rate where TCP carries a port. The dedicated `connect_serial`
+        // command is the normal path (it takes a u32 baud); this arm keeps the
+        // generic entry point working for API callers and auto-connect.
+        session::Protocol::SERIAL => {
+            let out = out_handle(&app_handle);
+            let init_kiss = out
+                .load_settings()
+                .ok()
+                .flatten()
+                .map(|s| s.tnc_init_kiss)
+                .unwrap_or(true);
+            serial_connect_impl(
+                state,
+                app_handle,
+                id,
+                label,
+                host,
+                port as u32,
+                callsign,
+                ssid,
+                init_kiss,
+            )
+            .await
         }
     }
 }

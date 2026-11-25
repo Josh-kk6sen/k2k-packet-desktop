@@ -18,6 +18,7 @@
 import "./transport";
 import "./logging";
 import "./pbbs";
+import "./tnc-console";
 import "./protocol";
 import "./history";
 import "./beacon";

@@ -139,6 +139,12 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::kiss_connect,
             commands::kiss_disconnect,
+            commands::connect_serial,
+            commands::list_serial_ports,
+            commands::tnc_console_open,
+            commands::tnc_console_send,
+            commands::tnc_console_close,
+            commands::tnc_console_status,
             commands::ax25_connect,
             commands::ax25_send_iframe,
             commands::ax25_disconnect,

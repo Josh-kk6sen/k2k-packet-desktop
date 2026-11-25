@@ -17,6 +17,9 @@ pub enum ProtocolPref {
     Agwpe,
     #[serde(rename = "KISS")]
     Kiss,
+    /// KISS to a hardware TNC on a local serial port (Kantronics, Kenwood…).
+    #[serde(rename = "KISS-SERIAL")]
+    KissSerial,
 }
 
 /// Per-theme unproto monitor font color overrides. A `None` field (or a
@@ -40,6 +43,12 @@ pub struct AppSettings {
     pub callsign: String,
     pub host: String,
     pub port: u16,
+    /// Serial device path for KISS-SERIAL: `/dev/ttyUSB0`, `COM5`, …
+    pub serial_port: String,
+    /// Serial baud rate for KISS-SERIAL (the TNC's computer-port speed).
+    pub baud: u32,
+    /// Put the TNC into KISS mode on connect (send `INTFACE KISS` + `RESET`).
+    pub tnc_init_kiss: bool,
     pub auto_connect: bool,
     pub beacon_enabled: bool,
     pub beacon: String,
@@ -99,6 +108,9 @@ impl Default for AppSettings {
             callsign: String::new(),
             host: String::new(),
             port: 8000,
+            serial_port: String::new(),
+            baud: 9600,
+            tnc_init_kiss: true,
             auto_connect: true,
             beacon_enabled: false,
             beacon: String::new(),

@@ -403,6 +403,8 @@ impl Clone for Ax25Session {
 pub enum Protocol {
     KISS,
     AGW,
+    /// KISS over a local serial port (hardware TNC: Kantronics, Kenwood, etc.)
+    SERIAL,
 }
 
 impl Default for Protocol {
@@ -472,10 +474,52 @@ impl SessionLoc {
     }
 }
 
+/// The async write side of a TNC link. TCP is the original transport; serial is
+/// a local hardware TNC (Kantronics/kenwood-style) on a COM/tty port. Both
+/// expose the same `AsyncWrite` surface so `client.writer()` callers and the
+/// KISS framing code stay transport-agnostic.
+pub enum ClientStream {
+    Tcp(tokio::net::tcp::OwnedWriteHalf),
+    Serial(crate::link::serial::SerialWriter),
+}
+
+impl tokio::io::AsyncWrite for ClientStream {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            ClientStream::Tcp(w) => std::pin::Pin::new(w).poll_write(cx, buf),
+            ClientStream::Serial(w) => std::pin::Pin::new(w).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            ClientStream::Tcp(w) => std::pin::Pin::new(w).poll_flush(cx),
+            ClientStream::Serial(w) => std::pin::Pin::new(w).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            ClientStream::Tcp(w) => std::pin::Pin::new(w).poll_shutdown(cx),
+            ClientStream::Serial(w) => std::pin::Pin::new(w).poll_shutdown(cx),
+        }
+    }
+}
+
 /// The main KISS TCP client struct — holds the connection, reader task, timers, and sessions.
 pub struct TcpClient {
     pub info: ConnectionInfo,
-    pub stream: Option<tokio::net::tcp::OwnedWriteHalf>,
+    pub stream: Option<ClientStream>,
     pub reader_handle: Option<tokio::task::JoinHandle<()>>,
     pub ka_handles: Vec<Option<tokio::task::JoinHandle<()>>>,
     /// Live transport adapter (Phase 3 seam). Set at connect time; outbound
@@ -518,7 +562,7 @@ pub struct TcpClient {
 
 impl TcpClient {
     /// The write half of the TNC stream — errors when the link is down.
-    pub fn writer(&mut self) -> Result<&mut tokio::net::tcp::OwnedWriteHalf, String> {
+    pub fn writer(&mut self) -> Result<&mut ClientStream, String> {
         match &mut self.stream {
             Some(w) => Ok(w),
             None => Err("Not connected to TNC".to_string()),
@@ -581,7 +625,7 @@ impl TcpClient {
         host: String,
         port: u16,
         protocol: Protocol,
-        writer: tokio::net::tcp::OwnedWriteHalf,
+        writer: ClientStream,
         callsign: String,
         ssid: u8,
         app_handle: &std::sync::Arc<dyn crate::kernel::output::KernelOutput>,
@@ -4252,7 +4296,7 @@ mod tests {
             "127.0.0.1".into(),
             8001,
             Protocol::KISS,
-            write,
+            ClientStream::Tcp(write),
             "KK6SEN".into(),
             0,
             &out,

@@ -95,6 +95,12 @@ function setConnStatus(state, text) {
 
 // Current protocol helper: does the connection use AGWPE?
 const isAgw = () => settings.protocol === "AGWPE";
+// KISS to a hardware TNC on a local serial port (Kantronics, Kenwood, …).
+// The LIVE connection decides while one exists: the protocol dropdown can be
+// changed mid-session, and then the console button / confirm wording described
+// a transport the app was not actually using.
+const isSerial = () =>
+  conn && conn.proto ? conn.proto === "KISS-SERIAL" : settings.protocol === "KISS-SERIAL";
 const connCmd = (kiss, agw) => (isAgw() ? agw : kiss);
 
 // ── Left panel / session tab rendering ──
@@ -213,6 +219,10 @@ function setConnectBtn(label, cls) {
 // ── Connect / disconnect ──
 async function disconnectTnc() {
   if (!conn) return;
+  const wasSerial = isSerial();
+  // What THIS session did, not what the setting says now: the user can toggle
+  // "put TNC in KISS on connect" while connected.
+  const leftKiss = conn.enteredKiss === true;
   try {
     await invoke(connCmd("kiss_disconnect", "agw_disconnect_server"), { id: conn.id });
   } catch (e) {}
@@ -225,13 +235,56 @@ async function disconnectTnc() {
   setConnectBtn("Connect");
   hostEl.disabled = false;
   portEl.disabled = false;
+  if (wasSerial) {
+    tabMsg(activeTab, "sys", leftKiss
+      ? "KISS mode DISABLED — the TNC is back at its command prompt (PBBS/KA-Node live again)"
+      : "Serial link closed — KISS mode was not in use, nothing sent to the TNC");
+  }
   for (let i = 0; i < TAB_COUNT; i++) { tabs[i].state = "disconnected"; tabs[i].remote = ""; }
   refreshTabBar();
 }
 
+// tnc-console.js is a separate module: it needs to know whether a live
+// connection already owns the serial port, and needs the same teardown the
+// Disconnect button uses (kiss_disconnect also takes the TNC out of KISS).
+// The console module also needs the configured target (it must work when the
+// Settings modal has never been opened, where its inputs are still empty) and a
+// way to write to the visible session log.
+window.k2kSerialTarget = function () {
+  return {
+    device: (settings.serialPort || "").trim(),
+    baud: Number(settings.baud) || 9600,
+    initKiss: settings.tncInitKiss !== false,
+  };
+};
+window.k2kLogSystem = function (text) { tabMsg(activeTab, "sys", text); };
+// Switching back to a TCP transport must restore the IP the user had, not
+// whatever the serial widgets last displayed.
+window.k2kSavedEndpoint = function () {
+  return {
+    protocol: settings.protocol || "",
+    host: (settings.host || "").trim(),
+    port: Number(settings.port) || 0,
+  };
+};
+
+window.k2kSerialSession = {
+  // Only a serial session holds the port; a socket session must not block the console.
+  isConnected: function () { return !!conn && isSerial(); },
+  // Read the saved setting, not the checkbox: the widget only reflects it once
+  // Settings has populated, and its HTML default is not the user's choice.
+  inKiss: function () {
+    return !!conn && isSerial() && settings.tncInitKiss !== false;
+  },
+  disconnect: disconnectTnc,
+};
+
 async function connectTnc() {
-  const hostv = hostEl.value.trim() || "";
-  const portv = parseInt(portEl.value) || 8001;
+  const serial = isSerial();
+  const hostv = serial ? (settings.serialPort || "").trim() : hostEl.value.trim() || "";
+  const portv = serial
+    ? Number(settings.baud) || 9600
+    : parseInt(portEl.value) || 8001;
   const callsign = (settings.callsign || "").trim();
   // Nothing to connect with (fresh install, or a cleared field): open Settings
   // and focus the first missing field. This check must come BEFORE the
@@ -239,7 +292,7 @@ async function connectTnc() {
   // checking host first swallowed the callsign path entirely.
   if (!callsign || !hostv) {
     settingsBtn.click();
-    const focusId = !callsign ? "set-call" : "set-host";
+    const focusId = !callsign ? "set-call" : serial ? "set-serial-port" : "set-host";
     setTimeout(() => {
       const el = document.getElementById(focusId);
       if (el) el.focus();
@@ -249,7 +302,7 @@ async function connectTnc() {
   // Browser front-end: this server may already hold the TNC connection
   // because another tab dialled it. Reuse that connection instead of
   // redialling (a second connect to the same host:port tears the first down).
-  if (await adoptExistingConnection(hostv, Number(portv))) return;
+  if (!serial && (await adoptExistingConnection(hostv, Number(portv)))) return;
   const parts = callsign.split("-");
   const base = parts[0];
   const ssid = parseInt(parts[1]) || 0;
@@ -259,29 +312,77 @@ async function connectTnc() {
   setConnectBtn("Connecting", "connecting");
   try {
     const id = `c-${Date.now()}`;
-    conn = { id, host: hostv, port: portv, cx: false };
-    await invoke(connCmd("kiss_connect", "agw_connect"), { id, label: base, host: hostv, port: portv, callsign: base, ssid });
+    conn = {
+      id,
+      host: hostv,
+      port: portv,
+      cx: false,
+      proto: serial ? "KISS-SERIAL" : settings.protocol,
+      enteredKiss: serial && settings.tncInitKiss !== false,
+    };
+    if (serial) {
+      // Hardware TNC on a serial port: the backend opens the device, runs the
+      // INTFACE KISS/RESET setup script when the setting is on, then streams
+      // KISS over the port exactly like the TCP path does over a socket.
+      await invoke("connect_serial", {
+        id,
+        label: base,
+        device: hostv,
+        baud: Number(portv) || 9600,
+        callsign: base,
+        ssid,
+        enterKiss: settings.tncInitKiss !== false,
+      });
+    } else {
+      await invoke(connCmd("kiss_connect", "agw_connect"), { id, label: base, host: hostv, port: portv, callsign: base, ssid });
+    }
     conn.cx = true;
     setConnStatus("connected", "Connected");
     sendBtn.disabled = false;
     unprotoSend.disabled = false;
     setConnectBtn("Disconnect", "disconnect");
+    if (serial) {
+      // Mirror the live endpoint in the top bar so the UI shows what is
+      // actually open: device path + baud, not a host:port.
+      hostEl.value = hostv;
+      portEl.value = String(portv);
+    }
     hostEl.disabled = true;
     portEl.disabled = true;
     composeIn.focus();
-    tabMsg(activeTab, "sys", "TNC connected to " + hostv + ":" + portv);
+    tabMsg(activeTab, "sys", serial
+      ? `TNC connected to ${hostv} at ${portv} baud (KISS)`
+      : "TNC connected to " + hostv + ":" + portv);
+    if (serial) {
+      tabMsg(activeTab, "sys", settings.tncInitKiss !== false
+        ? "KISS mode ENABLED — the TNC is a modem only: PBBS, KA-Node, digipeating and beacons are off"
+        : "KISS mode NOT set — the app assumed the TNC was already in KISS");
+    }
     armAgwRegisterWatch(hostv, portv, callsign);
-    settings.host = hostv;
-    settings.port = portv;
+    // A serial session must NEVER be written into host/port: that is how
+    // settings.host became "/dev/ttyUSB0" and port became 9600, which then
+    // reappeared as the "IP" when the user switched back to a TCP transport.
     settings.callsign = callsign;
+    if (serial) {
+      settings.serialPort = hostv;
+      settings.baud = Number(portv) || 9600;
+    } else {
+      settings.host = hostv;
+      settings.port = portv;
+    }
     try {
       // Lossless merge-save: load the full settings from disk and flip ONLY
-      // host/port/callsign (never re-save the stale module snapshot wholesale).
+      // the fields for this transport (never re-save the module snapshot).
       const savedSettings = await invoke("load_settings");
       if (savedSettings) {
-        savedSettings.host = hostv;
-        savedSettings.port = portv;
         savedSettings.callsign = callsign;
+        if (serial) {
+          savedSettings.serialPort = hostv;
+          savedSettings.baud = Number(portv) || 9600;
+        } else {
+          savedSettings.host = hostv;
+          savedSettings.port = portv;
+        }
         await invoke("save_settings", { settings: savedSettings });
       }
     } catch (e) {}
@@ -895,6 +996,12 @@ function applyPanelVisibility() {
   const dv = document.getElementById("divider");
   if (lp) lp.style.display = settings.onlyUnproto ? "none" : "";
   if (dv) dv.style.display = settings.onlyUnproto ? "none" : "";
+  // Protocol-dependent chrome. This must live here as well as in the Settings
+  // modal's dropdown handler: an auto-connect start never touches that
+  // dropdown, so deriving the console button from it alone left the button
+  // invisible until Settings was opened once.
+  const tc = document.getElementById("tnc-console-btn");
+  if (tc) tc.style.display = isSerial() ? "" : "none";
 }
 
 // ── Browser mode: share one TNC connection between tabs ───
@@ -924,7 +1031,17 @@ function adoptFromList(list, host, port) {
     (c) => c.connected && c.host === host && Number(c.port) === Number(port)
   );
   if (!live) return false;
-  conn = { id: live.id, host: live.host, port: live.port, cx: true };
+  const liveIsSerial = String(live.protocol || "").toUpperCase() === "SERIAL";
+  conn = {
+    id: live.id,
+    host: live.host,
+    port: live.port,
+    cx: true,
+    proto: liveIsSerial ? "KISS-SERIAL" : settings.protocol,
+    // The server does not report this; an adopted serial session used whatever
+    // the setting says, since the adopting tab did not dial it.
+    enteredKiss: liveIsSerial && settings.tncInitKiss !== false,
+  };
   hostEl.value = live.host;
   portEl.value = live.port;
   hostEl.disabled = true;
@@ -941,15 +1058,29 @@ async function loadSettings() {
   try {
     const t = await invoke("load_settings");
     settings = normalizeFontSettings(t);
+    syncProtocolLabel(settings.protocol);
+    // Keep the hidden <select> in step too: it is what applyProtocolDefaults()
+    // and fieldsCollect() read, and a stale value there is a trap waiting for
+    // the next caller that runs before the Settings modal populates.
+    const protoSel = document.getElementById("set-protocol");
+    if (protoSel && settings.protocol) protoSel.value = settings.protocol;
     settings.unprotoColors = void 0;
     if (t.callsign) hostEl.placeholder = t.callsign;
-    if (t.host) hostEl.value = t.host;
-    if (t.port) portEl.value = t.port;
+    // For a serial TNC the endpoint is the device + baud; host/port belong to
+    // the TCP transports and must survive untouched.
+    if (t.protocol === "KISS-SERIAL") {
+      if (t.serialPort) hostEl.value = t.serialPort;
+      if (t.baud) portEl.value = t.baud;
+    } else {
+      if (t.host) hostEl.value = t.host;
+      if (t.port) portEl.value = t.port;
+    }
     if (t.unprotoTo) unprotoTo.value = t.unprotoTo;
     if (t.unprotoVia) unprotoVia.value = t.unprotoVia;
     syncViaRevState();
     applyFontsAndTheme();
-    if (t.autoConnect && t.callsign && t.host) {
+    const autoTarget = t.protocol === "KISS-SERIAL" ? t.serialPort : t.host;
+    if (t.autoConnect && t.callsign && autoTarget) {
       setTimeout(async () => {
         // A browser front-end shares ONE backend between tabs. If another tab
         // already holds the TNC connection, adopt it instead of dialling
@@ -993,6 +1124,17 @@ const SETTING_FIELDS = [
   { id: "set-port", key: "port",
     pull: (el) => parseInt(el.value) || 8000,
     push: (el, v) => { el.value = v ?? 8000; } },
+  // Serial KISS (local hardware TNC). Separate keys from host/port so
+  // switching transports never clobbers the other transport's endpoint.
+  { id: "set-serial-port", key: "serialPort",
+    pull: (el) => el.value || "",
+    push: (el, v) => { el.value = v || ""; } },
+  { id: "set-baud", key: "baud",
+    pull: (el) => parseInt(el.value) || 9600,
+    push: (el, v) => { el.value = String(v || 9600); } },
+  { id: "set-tnc-init", key: "tncInitKiss",
+    pull: (el) => el.checked,
+    push: (el, v) => { el.checked = v !== false; } },
   { id: "set-autoconnect", key: "autoConnect",
     pull: (el) => el.checked,
     push: (el, v) => { el.checked = !!v; } },
@@ -1108,22 +1250,36 @@ function fieldsPopulate(prefs) {
     if (f.id === "set-mb-callsign") return;
     f.push($("#" + f.id), prefs[f.key]);
   });
-  // host/port default to the live connection when opened, else saved values.
-  $("#set-host").value = hostEl.value || prefs.host || "";
-  $("#set-port").value = portEl.value || (prefs.port ?? 8000);
+  // Host/port come from the live connection only when the live transport is a
+  // socket. For a serial TNC the display fields hold the device path and baud,
+  // and copying those in here wrote them over the saved TCP endpoint on Save.
+  const serialProto = prefs.protocol === "KISS-SERIAL";
+  $("#set-host").value = (!serialProto && hostEl.value) || prefs.host || "";
+  $("#set-port").value = (!serialProto && portEl.value) || (prefs.port ?? 8000);
   // MB callsign input is composed from the callsign + ssid halves.
   const mbv = prefs.messageBoardCallsign
     ? prefs.messageBoardCallsign + "-" + (typeof prefs.messageBoardSsid === "number" ? prefs.messageBoardSsid : 1)
     : (prefs.callsign ? prefs.callsign.toUpperCase() + "-1" : "");
   $("#set-mb-callsign").value = mbv;
   // Conditional visibility driven by current values (not part of the value spec).
-  $("#kiss-settings-group").style.display = prefs.protocol === "KISS" ? "" : "none";
+  // KISS parameters apply to both KISS transports, not just the TCP one.
+  $("#kiss-settings-group").style.display = prefs.protocol === "AGWPE" ? "none" : "";
   $("#mb-aliases-row").style.display = prefs.messageBoardPrivacy ? "" : "none";
   // Sync the custom protocol select's visible label.
-  const _sl = document.getElementById("cs-protocol-selected");
-  const _tx = _sl && _sl.querySelector(".cs-text");
-  const _op = document.querySelector('.cs-opt[data-value="' + prefs.protocol + '"]');
-  if (_tx && _op) _tx.innerHTML = _op.innerHTML;
+  syncProtocolLabel(prefs.protocol);
+  // Same visibility rules as picking the protocol by hand, so a restart never
+  // shows one protocol's transport group under another's name.
+  if (typeof window.applyProtocolDefaults === "function") window.applyProtocolDefaults(false);
+}
+
+// The collapsed protocol dropdown is a plain div, so it does not follow the
+// hidden <select>. Without this it sits on whatever the HTML was authored with
+// (AGWPE) until Settings is opened and populated.
+function syncProtocolLabel(proto) {
+  const sel = document.getElementById("cs-protocol-selected");
+  const text = sel && sel.querySelector(".cs-text");
+  const opt = document.querySelector('.cs-opt[data-value="' + (proto || "") + '"]');
+  if (text && opt) text.innerHTML = opt.innerHTML;
 }
 
 function fieldsCollect(base) {
@@ -1136,6 +1292,10 @@ function fieldsCollect(base) {
       base.messageBoardSsid = m ? parseInt(m[2]) : 1;
       return;
     }
+    // Host/port are the TCP transports' endpoint. While a serial TNC is
+    // selected those widgets describe nothing, and writing them over the saved
+    // TCP endpoint is what lost the user's IP.
+    if ((f.key === "host" || f.key === "port") && $("#set-protocol").value === "KISS-SERIAL") return;
     base[f.key] = f.pull($("#" + f.id));
   });
   return base;

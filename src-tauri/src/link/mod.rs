@@ -16,9 +16,11 @@
 use std::error::Error;
 
 pub mod agw;
+pub mod console;
 #[cfg(test)]
 pub mod fake;
 pub mod kiss;
+pub mod serial;
 
 /// One inbound decoded unit the link hands to the engine.
 #[derive(Debug, Clone)]

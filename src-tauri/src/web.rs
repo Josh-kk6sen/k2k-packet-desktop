@@ -276,6 +276,7 @@ async fn connections_json(state: &Arc<AppState>) -> Value {
                 "protocol": match c.protocol {
                     crate::session::Protocol::KISS => "KISS",
                     crate::session::Protocol::AGW => "AGW",
+                    crate::session::Protocol::SERIAL => "SERIAL",
                 },
                 "tabs": tabs,
             }));
@@ -452,6 +453,34 @@ async fn dispatch(ctx: &Ctx, cmd: &str, a: &Value) -> Result<Value, String> {
         )
         .await
         .map(|_| Value::Null),
+
+        // ── serial KISS (local hardware TNC) ──
+        "connect_serial" => crate::commands::serial_connect_impl(
+            st,
+            out.clone(),
+            arg(a, "id")?,
+            arg(a, "label")?,
+            arg(a, "device")?,
+            arg(a, "baud")?,
+            arg(a, "callsign")?,
+            arg(a, "ssid")?,
+            arg(a, "enter_kiss")?,
+        )
+        .await
+        .map(|_| Value::Null),
+        "list_serial_ports" => crate::commands::list_serial_ports_impl().map(Value::from),
+        "tnc_console_open" => {
+            crate::commands::tnc_console_open_impl(st, arg(a, "device")?, arg(a, "baud")?)
+                .await
+                .map(Value::from)
+        }
+        "tnc_console_send" => crate::commands::tnc_console_send_impl(arg(a, "line")?)
+            .await
+            .map(Value::from),
+        "tnc_console_close" => crate::commands::tnc_console_close_impl(arg(a, "enter_kiss")?)
+            .await
+            .map(Value::from),
+        "tnc_console_status" => Ok(crate::link::console::status().await.into()),
 
         // ── connected-mode sessions ──
         "ax25_connect" => crate::commands::ax25_connect_impl(

@@ -1,0 +1,490 @@
+// ── K2K Packet Desktop — serial KISS transport ──────────────────────────
+//
+// The `serialport` crate is blocking and its boxed `SerialPort` trait object is
+// not `Send`, so the port never leaves the thread that opened it. One I/O
+// thread owns the port and does both directions:
+//
+//   * inbound  — polls the port with a short timeout, forwards any bytes it
+//                read to the async side over a tokio mpsc channel.
+//   * outbound — drains a second tokio mpsc channel and writes it to the port.
+//
+// `SerialWriter`/`SerialReader` are the async halves that plug into the same
+// `AsyncWrite` / `AsyncRead` seams the TCP transport already uses, so the KISS
+// reader task and every `client.writer()` call site stay transport-agnostic.
+
+use std::io::{Error as IoError, ErrorKind};
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::mpsc;
+
+/// Leave KISS: `C0 FF C0` padded with extra frame ends. A single `C0 FF C0`
+/// can be swallowed while the TNC's KISS parser is mid-frame, and then the unit
+/// answers nothing at all — the padded form re-syncs it. One definition, used by
+/// the console, the connect handshake, and disconnect.
+pub(crate) const KISS_EXIT: &[u8] = b"\xc0\xc0\xff\xc0\xc0";
+
+/// How long the I/O thread blocks in `read()` before it checks its outbound
+/// queue. 10 ms keeps TX latency invisible at 9600 baud without spinning.
+const POLL_TIMEOUT_MS: u64 = 10;
+/// Outbound chunk queue depth. At 9600 baud the port drains far faster than
+/// the engine can fill this; it exists only so a stalled port cannot grow
+/// memory without bound.
+const OUT_QUEUE: usize = 1024;
+
+/// One serialised device, e.g. `/dev/ttyUSB0` or `COM5`.
+pub struct SerialConfig {
+    pub path: String,
+    pub baud: u32,
+}
+
+/// Error text the operator can act on: name the port and the baud.
+fn open_error(path: &str, baud: u32, detail: &str) -> String {
+    format!("Could not open {path} at {baud} baud — {detail}")
+}
+
+/// The blocking side. Owns the port; never crosses a thread boundary.
+struct SerialIo {
+    port: Box<dyn serialport::SerialPort>,
+    outbound: mpsc::Receiver<Vec<u8>>,
+    inbound: mpsc::Sender<Vec<u8>>,
+}
+
+impl SerialIo {
+    fn run(mut self) {
+        let mut buf = [0u8; 1024];
+        loop {
+            // ── outbound first: keep TX latency low ──
+            match self.outbound.try_recv() {
+                Ok(bytes) => {
+                    if let Err(e) = self.port.write_all(&bytes) {
+                        log::warn!("serial: write failed: {e}");
+                        break;
+                    }
+                }
+                Err(mpsc::error::TryRecvError::Empty) => {}
+                Err(mpsc::error::TryRecvError::Disconnected) => break,
+            }
+
+            // ── inbound: one short read per pass ──
+            match self.port.read(&mut buf) {
+                Ok(0) => {}
+                Ok(n) => {
+                    if self.inbound.blocking_send(buf[..n].to_vec()).is_err() {
+                        break; // async side gone
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::TimedOut => {}
+                Err(e) => {
+                    // Unplugged USB adapter lands here. Dropping the senders
+                    // makes the async reader see EOF, which the KISS reader
+                    // task already treats as a disconnect.
+                    log::warn!("serial: read failed: {e}");
+                    break;
+                }
+            }
+        }
+        log::info!("serial: I/O thread exiting");
+    }
+}
+
+/// Async write half — every `client.writer()` write lands here.
+pub struct SerialWriter {
+    tx: mpsc::Sender<Vec<u8>>,
+}
+
+/// Async read half — fed to the KISS frame reader.
+pub struct SerialReader {
+    rx: mpsc::Receiver<Vec<u8>>,
+    buf: Vec<u8>,
+    pos: usize,
+}
+
+/// Open the port and start the I/O thread. Returns the two async halves.
+pub fn open(cfg: &SerialConfig) -> Result<(SerialWriter, SerialReader), String> {
+    let port = serialport::new(&cfg.path, cfg.baud)
+        .timeout(Duration::from_millis(POLL_TIMEOUT_MS))
+        .open()
+        .map_err(|e| open_error(&cfg.path, cfg.baud, &e.to_string()))?;
+
+    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(OUT_QUEUE);
+    let (in_tx, in_rx) = mpsc::channel::<Vec<u8>>(OUT_QUEUE);
+
+    let io = SerialIo {
+        port,
+        outbound: out_rx,
+        inbound: in_tx,
+    };
+    std::thread::Builder::new()
+        .name("k2k-serial".into())
+        .spawn(move || io.run())
+        .map_err(|e| {
+            open_error(
+                &cfg.path,
+                cfg.baud,
+                &format!("could not start I/O thread: {e}"),
+            )
+        })?;
+
+    log::info!("serial: {} open at {} baud", cfg.path, cfg.baud);
+    Ok((
+        SerialWriter { tx: out_tx },
+        SerialReader {
+            rx: in_rx,
+            buf: Vec::new(),
+            pos: 0,
+        },
+    ))
+}
+
+/// Put the TNC into KISS mode before the binary stream starts — as a
+/// handshake, not a timed script.
+///
+/// A blind sequence is not safe here: if `INTFACE KISS` lands while the TNC is
+/// still leaving KISS, it is dropped, `RESET` resets it in TERMINAL mode, and
+/// the app happily starts a KISS reader against a TNC that is echoing ASCII.
+/// The echo is then parsed as inbound frames (our own transmission back, minus
+/// the KISS port byte) — phantom packets instead of an error. So every step
+/// waits for the TNC to say it happened, and a TNC that never acknowledges is
+/// reported, not assumed.
+pub async fn enter_kiss(
+    writer: &mut SerialWriter,
+    reader: &mut SerialReader,
+) -> Result<(), String> {
+    // 1) Leave KISS if we are in it. Harmless noise if we are not.
+    writer
+        .try_send_blocking(KISS_EXIT)
+        .map_err(|e| format!("Could not send KISS exit: {e}"))?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // 2) Get a command-mode prompt. Retry a few times: leaving KISS is
+    // followed by the power-up banner, which can take a moment.
+    let mut saw_prompt = false;
+    let mut seen = Vec::new();
+    for _ in 0..8 {
+        writer
+            .try_send_blocking(b"\r")
+            .map_err(|e| format!("Could not send CR: {e}"))?;
+        let chunk = read_for(reader, Duration::from_millis(350)).await;
+        if chunk.is_empty() && !seen.is_empty() {
+            break;
+        }
+        seen.extend_from_slice(&chunk);
+        if contains(&seen, b"cmd:") {
+            saw_prompt = true;
+            break;
+        }
+    }
+    if !saw_prompt {
+        return Err(format!(
+            "TNC is not answering in command mode at this baud. Check the baud rate \
+             (ABAUD), that the TNC is powered, and that no other program holds the port. \
+             Heard: {}",
+            clip(&seen)
+        ));
+    }
+
+    // 3) Switch the interface. The TNC answers "INTFACE was <old>"; anything
+    // else means it did not take, and continuing would leave us talking KISS
+    // to a terminal-mode TNC.
+    writer
+        .try_send_blocking(b"INTFACE KISS\r")
+        .map_err(|e| format!("Could not send INTFACE KISS: {e}"))?;
+    let mut reply = Vec::new();
+    for _ in 0..8 {
+        let chunk = read_for(reader, Duration::from_millis(300)).await;
+        if chunk.is_empty() && !reply.is_empty() {
+            break;
+        }
+        reply.extend_from_slice(&chunk);
+        if contains(&reply, b"INTFACE was") {
+            break;
+        }
+    }
+    if !contains(&reply, b"INTFACE was") {
+        return Err(format!(
+            "TNC did not accept INTFACE KISS — it is not in KISS mode, so connecting \
+             would transmit raw bytes into a terminal. Reply: {}",
+            clip(&reply)
+        ));
+    }
+
+    // 4) RESET applies the mode. Silence after this is the success case.
+    writer
+        .try_send_blocking(b"RESET\r")
+        .map_err(|e| format!("Could not send RESET: {e}"))?;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    // 5) Discard whatever the terminal-mode session left in the pipe (banner,
+    // echoed commands) so the KISS frame reader starts on a clean stream.
+    let _ = read_for(reader, Duration::from_millis(300)).await;
+    log::info!("serial: TNC acknowledged INTFACE KISS; KISS mode active");
+    Ok(())
+}
+
+/// Read whatever arrives within `dur`. Returns early on EOF.
+pub(crate) async fn read_for(reader: &mut SerialReader, dur: Duration) -> Vec<u8> {
+    use tokio::io::AsyncReadExt;
+    let mut out = Vec::new();
+    let deadline = tokio::time::Instant::now() + dur;
+    loop {
+        let remain = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remain.is_zero() {
+            break;
+        }
+        let mut buf = [0u8; 256];
+        match tokio::time::timeout(remain, reader.read(&mut buf)).await {
+            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+            Ok(Ok(n)) => out.extend_from_slice(&buf[..n]),
+        }
+    }
+    out
+}
+
+pub(crate) fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Printable version of a TNC reply for an error message.
+pub(crate) fn clip(bytes: &[u8]) -> String {
+    let s: String = bytes
+        .iter()
+        .map(|b| {
+            if (0x20..0x7f).contains(b) || *b == b'\n' {
+                *b as char
+            } else {
+                '.'
+            }
+        })
+        .collect();
+    let s = s.trim().replace('\n', " / ");
+    if s.len() > 160 {
+        format!("{}…", &s[..160])
+    } else if s.is_empty() {
+        "(nothing)".to_string()
+    } else {
+        s
+    }
+}
+
+impl SerialWriter {
+    /// Queue bytes from a synchronous context (the connect path, before the
+    /// async reader task is running).
+    pub fn try_send_blocking(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.tx.try_send(bytes.to_vec()).map_err(|e| format!("{e}"))
+    }
+}
+
+impl AsyncWrite for SerialWriter {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<Result<usize, IoError>> {
+        // Backpressure is effectively impossible here (see OUT_QUEUE), so a
+        // self-wake on a full queue is the simple correct answer: the I/O
+        // thread drains within POLL_TIMEOUT_MS and we are polled again.
+        match self.tx.try_send(buf.to_vec()) {
+            Ok(()) => Poll::Ready(Ok(buf.len())),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => Poll::Ready(Err(IoError::new(
+                ErrorKind::BrokenPipe,
+                "serial port closed",
+            ))),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), IoError>> {
+        // The I/O thread writes as soon as it sees the chunk; there is nothing
+        // buffered on this side to flush.
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), IoError>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncRead for SerialReader {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<Result<(), IoError>> {
+        loop {
+            if self.pos < self.buf.len() {
+                let n = (self.buf.len() - self.pos).min(buf.remaining());
+                buf.put_slice(&self.buf[self.pos..self.pos + n]);
+                self.pos += n;
+                if self.pos == self.buf.len() {
+                    self.buf.clear();
+                    self.pos = 0;
+                }
+                return Poll::Ready(Ok(()));
+            }
+            match self.rx.poll_recv(cx) {
+                Poll::Ready(Some(chunk)) => {
+                    self.buf = chunk;
+                    self.pos = 0;
+                }
+                // Sender dropped: port gone or I/O thread exited. EOF, not an
+                // error — the KISS reader already treats EOF as a disconnect.
+                Poll::Ready(None) => return Poll::Ready(Ok(())),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    }
+}
+
+/// Enumerate serial ports for the settings dropdown.
+///
+/// Filters the kernel's placeholder ttys (`/dev/ttyS0`…`/dev/ttyS31` on Linux,
+/// which exist on every install with nothing behind them and would otherwise
+/// bury the real adapter 32 entries down the list) and puts described adapters
+/// first. A path the user typed by hand is never filtered — that happens in the
+/// UI, which accepts free text as well as the enumerated values.
+pub fn list_ports() -> Vec<(String, String)> {
+    let mut ports: Vec<(String, String)> = match serialport::available_ports() {
+        Ok(ports) => ports
+            .into_iter()
+            .map(|p| {
+                let desc = match p.port_type {
+                    serialport::SerialPortType::UsbPort(info) => {
+                        let mut s = info.product.unwrap_or_default().trim().to_string();
+                        if let Some(m) = info.manufacturer {
+                            let m = m.trim().to_string();
+                            if s.is_empty() {
+                                s = m;
+                            } else {
+                                s = format!("{s} ({m})");
+                            }
+                        }
+                        if s.is_empty() {
+                            "USB serial".to_string()
+                        } else {
+                            s
+                        }
+                    }
+                    serialport::SerialPortType::PciPort => "PCI serial".to_string(),
+                    serialport::SerialPortType::BluetoothPort => "Bluetooth serial".to_string(),
+                    serialport::SerialPortType::Unknown => String::new(),
+                };
+                (p.port_name, desc)
+            })
+            .collect(),
+        Err(e) => {
+            log::warn!("serial: port enumeration failed: {e}");
+            Vec::new()
+        }
+    };
+
+    ports.retain(|(name, desc)| !is_placeholder_tty(name, desc));
+    // USB adapters first (that is what a TNC is plugged into), then other real
+    // ports, then anything left undescribed; alphabetical within each rank.
+    ports.sort_by(|a, b| port_rank(&a.1).cmp(&port_rank(&b.1)).then(a.0.cmp(&b.0)));
+    ports
+}
+
+/// A kernel placeholder tty: no hardware, no description, just a name the
+/// driver fabricates at boot. Real ports (USB, PCI, Bluetooth) always get a
+/// description from `available_ports`; a bare `ttyS<N>` with an empty one is
+/// noise. Anything else — including a hand-typed path, which never reaches
+/// this function — is kept.
+fn port_rank(desc: &str) -> u8 {
+    if desc.starts_with("USB") {
+        0
+    } else if desc.is_empty() {
+        2
+    } else {
+        1
+    }
+}
+
+fn is_placeholder_tty(name: &str, desc: &str) -> bool {
+    desc.is_empty() && name.starts_with("/dev/ttyS")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// The async halves are the only new seam the KISS engine sees, so prove
+    /// they move bytes faithfully: every value 0..=255 both directions, in
+    /// chunks, with no reordering.
+    #[tokio::test]
+    async fn async_halves_are_byte_transparent() {
+        let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(OUT_QUEUE);
+        let (in_tx, in_rx) = mpsc::channel::<Vec<u8>>(OUT_QUEUE);
+        let mut writer = SerialWriter { tx: out_tx };
+        let mut reader = SerialReader {
+            rx: in_rx,
+            buf: Vec::new(),
+            pos: 0,
+        };
+
+        let payload: Vec<u8> = (0u16..=255).map(|b| b as u8).collect();
+
+        // write half → I/O thread queue
+        writer.write_all(&payload).await.unwrap();
+        let queued = out_rx.recv().await.unwrap();
+        assert_eq!(queued, payload, "write half altered the bytes");
+
+        // I/O thread queue → read half
+        in_tx.send(payload.clone()).await.unwrap();
+        let mut got = vec![0u8; payload.len()];
+        reader.read_exact(&mut got).await.unwrap();
+        assert_eq!(got, payload, "read half altered the bytes");
+    }
+
+    /// A closed port (I/O thread exited) must look like EOF, not an error: the
+    /// KISS reader already treats EOF as a disconnect, and an error here would
+    /// surface as a spurious "KISS write error" instead.
+    #[tokio::test]
+    async fn closed_port_reads_as_eof() {
+        let (in_tx, in_rx) = mpsc::channel::<Vec<u8>>(OUT_QUEUE);
+        let mut reader = SerialReader {
+            rx: in_rx,
+            buf: Vec::new(),
+            pos: 0,
+        };
+        drop(in_tx);
+        let mut byte = [0u8; 1];
+        let n = reader.read(&mut byte).await.unwrap();
+        assert_eq!(n, 0, "dropped port should read as EOF");
+    }
+
+    /// Writing after the port closed must be a BrokenPipe, not a panic or a
+    /// silent success — that is how the app learns the TNC went away mid-frame.
+    #[tokio::test]
+    async fn write_after_close_is_broken_pipe() {
+        let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(OUT_QUEUE);
+        drop(out_rx);
+        let mut writer = SerialWriter { tx: out_tx };
+        let err = writer.write_all(b"x").await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::BrokenPipe);
+    }
+
+    /// The port list must not bury a real adapter behind 32 phantom ttys — but
+    /// it must never hide something that could be real either.
+    #[test]
+    fn placeholder_ttys_filtered_real_ports_kept() {
+        assert!(is_placeholder_tty("/dev/ttyS0", ""));
+        assert!(is_placeholder_tty("/dev/ttyS31", ""));
+        assert!(!is_placeholder_tty("/dev/ttyS4", "PCI serial"));
+        assert!(!is_placeholder_tty("/dev/ttyUSB0", "USB-Serial Controller"));
+        assert!(
+            !is_placeholder_tty("/dev/ttyACM0", ""),
+            "unknown ACM port is kept"
+        );
+        assert!(
+            !is_placeholder_tty("COM5", ""),
+            "non-Linux names are untouched"
+        );
+    }
+}

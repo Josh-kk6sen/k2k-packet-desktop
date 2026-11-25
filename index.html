@@ -564,6 +564,29 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); color: var(-
 #pbbs-input:focus{border-color:var(--green)}
 #pbbs-send{background:var(--green);color:#000;border:none;border-radius:6px;padding:8px 16px;font-weight:600;font-size:0.87em;cursor:pointer;white-space:nowrap}
 #pbbs-send:hover{background:var(--green-dim)}
+/* ── TNC command console (serial TNCs) ── */
+#tnc-dialog{background:var(--surface);border:1px solid var(--border);border-radius:12px;width:1040px;max-width:96vw;max-height:92vh;display:flex;flex-direction:column;box-shadow:0 8px 32px rgba(0,0,0,0.4);padding:16px 20px;box-sizing:border-box}
+#tnc-dialog h2{margin:0 0 8px;font-size:inherit;font-weight:600;display:flex;align-items:center;gap:8px}
+#tnc-dialog h2 .close-s{border:none;color:var(--text2);font-size:20px;cursor:pointer;padding:0 4px;background:none;margin-left:10px}
+#tnc-device-label{font-family:var(--mono);font-size:0.82em;color:var(--green);font-weight:400;margin-left:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#tnc-output{user-select:text;-webkit-user-select:text;cursor:text;flex:1;min-height:460px;max-height:64vh;overflow-y:auto;background:var(--elevated);border:1px solid var(--border);border-radius:6px;color:var(--green);padding:10px;font-size:0.87em;font-family:var(--mono);white-space:pre-wrap;line-height:1.45;box-sizing:border-box}
+#tnc-output .tnc-typed{color:var(--text)}
+#tnc-output .tnc-dim{color:var(--text2);font-style:italic}
+#tnc-output .tnc-err{color:#ff6b6b}
+#tnc-input-row{display:flex;gap:8px;margin-top:10px}
+#tnc-input{flex:1;background:var(--elevated);border:1px solid var(--border);border-radius:6px;color:var(--text);padding:8px 10px;font-family:var(--mono);font-size:0.87em;outline:none;box-sizing:border-box}
+#tnc-input:focus{border-color:var(--green)}
+#tnc-send{background:var(--green);color:#000;border:none;border-radius:6px;padding:8px 14px;font-weight:600;font-size:0.87em;cursor:pointer;white-space:nowrap}
+#tnc-send:hover{background:var(--green-dim)}
+#tnc-confirm{display:none;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:540px;max-width:92vw;background:var(--surface);border:1px solid var(--border);border-left:3px solid #d4a017;border-radius:10px;padding:18px 20px;color:var(--text);font-size:0.95em;box-shadow:0 16px 48px rgba(0,0,0,0.6);z-index:130;user-select:text}
+#tnc-confirm.show{display:block}
+#tnc-confirm p{margin:0 0 12px;line-height:1.5}
+#tnc-confirm-btns{display:flex;gap:8px;justify-content:flex-end}
+#tnc-confirm-yes{background:var(--green);color:#000;border:none;border-radius:6px;padding:7px 14px;font-weight:600;font-size:0.95em;cursor:pointer}
+#tnc-confirm-yes:hover{background:var(--green-dim)}
+#tnc-confirm-no{background:none;color:var(--text2);border:1px solid var(--border);border-radius:6px;padding:7px 14px;font-size:0.95em;cursor:pointer}
+#tnc-confirm-no:hover{color:var(--text);border-color:var(--text2)}
+#tnc-kiss-back-row{display:flex;align-items:center;gap:7px;margin-top:9px;font-size:0.82em;color:var(--text2)}
 #settings-dialog{background:var(--surface);border:1px solid var(--border);border-radius:12px;width:690px;max-height:95vh;display:flex;flex-direction:column;box-shadow:0 8px 32px rgba(0,0,0,0.4)}
 #settings-dialog h2{padding:16px 20px 12px;font-size:inherit;font-weight:600;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;flex-shrink:0}
 #settings-dialog h2 .close-s{border:none;color:var(--text2);font-size:20px;cursor:pointer;padding:0 4px;background:none}
@@ -657,7 +680,7 @@ if(!window.__TAURI_INTERNALS__ && /[?&]preview\b/.test(location.search)){
   var _ls=window.localStorage,_key="k2k-preview-settings";
   function _previewSettings(){
     try{var v=JSON.parse(_ls.getItem(_key));if(v&&typeof v==="object")return v}catch(e){}
-    return {protocol:"AGWPE",callsign:"",host:"",port:8000,autoConnect:false,beaconEnabled:false,beacon:"",beaconInterval:240,beaconDest:"BEACON",beaconVia:"",appFontSize:18,connFontSize:-2,unprotoFontSize:-2,rawKissDisplay:false,debugTxEnabled:false,deduplicatePackets:false,simpleUnproto:false,onlyUnproto:false,hideVia:false,unprotoIgnoredDestinations:"NODES BEACON ID",unprotoTo:"",unprotoVia:"",theme:"dark",unprotoColors:null,messageBoardEnabled:false,messageBoardCallsign:"",messageBoardSsid:1,messageBoardSysops:"",messageBoardPrivacy:false,messageBoardPublicAliases:"ALL"};
+    return {protocol:"AGWPE",callsign:"",host:"",port:8000,serialPort:"",baud:9600,tncInitKiss:true,autoConnect:false,beaconEnabled:false,beacon:"",beaconInterval:240,beaconDest:"BEACON",beaconVia:"",appFontSize:18,connFontSize:-2,unprotoFontSize:-2,rawKissDisplay:false,debugTxEnabled:false,deduplicatePackets:false,simpleUnproto:false,onlyUnproto:false,hideVia:false,unprotoIgnoredDestinations:"NODES BEACON ID",unprotoTo:"",unprotoVia:"",theme:"dark",unprotoColors:null,messageBoardEnabled:false,messageBoardCallsign:"",messageBoardSsid:1,messageBoardSysops:"",messageBoardPrivacy:false,messageBoardPublicAliases:"ALL"};
   }
   // Event plumbing: lets the UI actually receive events in preview (frames
   // seeded below, and an echo of anything you "send").
@@ -762,6 +785,7 @@ if(!window.__TAURI_INTERNALS__ && /[?&]preview\b/.test(location.search)){
     </div>
     <div id="conn-status" class="idle" style="display:none"><span class="dot gray"></span> Disconnected</div>
     <div id="topbar-right">
+      <button class="settings-btn" id="tnc-console-btn" style="display:none" title="TNC command console — talks ASCII to the TNC (leaves KISS mode)">&gt;_</button>
       <button id="fullscreen-btn" title="Toggle fullscreen">⛶</button>
       <button class="settings-btn" id="help-btn" title="How to use">&#63;</button>
       <button class="settings-btn" id="log-btn" title="Open log folder" onclick="openLogDir()">&#128194;</button>
@@ -853,22 +877,49 @@ if(!window.__TAURI_INTERNALS__ && /[?&]preview\b/.test(location.search)){
         <div class="sr"><label>Protocol</label>
           <div class="cs-wrapper">
             <div class="cs-selected" id="cs-protocol-selected" tabindex="0" role="combobox">
-              <span class="cs-text">AGWPE (Direwolf/TNC)</span>
+              <span class="cs-text">TCP AGWPE (Direwolf)</span>
               <span class="cs-arrow">&#9660;</span>
             </div>
             <div class="cs-options" id="cs-protocol-options">
-              <div class="cs-opt" data-value="AGWPE">AGWPE (Direwolf/TNC)</div>
-              <div class="cs-opt" data-value="KISS">KISS (Direwolf/TNC)</div>
+              <div class="cs-opt" data-value="AGWPE">TCP AGWPE (Direwolf)</div>
+              <div class="cs-opt" data-value="KISS">TCP KISS (Direwolf)</div>
+              <div class="cs-opt" data-value="KISS-SERIAL">Serial KISS (Kantronics)</div>
             </div>
             <select id="set-protocol" style="display:none" onchange="applyProtocolDefaults()">
-              <option value="AGWPE">AGWPE (Direwolf/TNC)</option>
-              <option value="KISS">KISS (Direwolf/TNC)</option>
+              <option value="AGWPE">TCP AGWPE (Direwolf)</option>
+              <option value="KISS">TCP KISS (Direwolf)</option>
+              <option value="KISS-SERIAL">Serial KISS (Kantronics)</option>
             </select>
           </div>
         </div>
-        <div class="sr"><label>Default Host</label><input id="set-host" placeholder="IP or hostname" /></div>
-        <div class="sr"><label>Default Port</label><input id="set-port" type="number" value="8000" /></div>
         <div class="sr"><label>Auto-Connect on Start</label><input id="set-autoconnect" type="checkbox" /></div>
+      </div>
+      <div class="sg" id="tcp-settings-group"><h3 id="tcp-settings-title">TCP KISS (Direwolf)</h3>
+        <div class="sr" id="row-host"><label>Host <span style="color:var(--muted);font-size:calc(var(--app-font-size) - 3px)">IP or hostname of the TNC/Direwolf</span></label><input id="set-host" placeholder="127.0.0.1" /></div>
+        <div class="sr" id="row-port"><label>Port <span style="color:var(--muted);font-size:calc(var(--app-font-size) - 3px)" id="tcp-port-hint">KISS TCP port</span></label><input id="set-port" type="number" value="8000" /></div>
+      </div>
+      <div class="sg" id="serial-settings-group" style="display:none"><h3>Serial TNC</h3>
+        <div class="sr"><label>Serial Port <span style="color:var(--muted);font-size:calc(var(--app-font-size) - 3px)">Device the TNC is plugged into (pick or type a path)</span></label>
+          <div style="display:flex;gap:6px;align-items:stretch">
+            <input id="set-serial-port" list="serial-port-list" placeholder="/dev/ttyUSB0" style="flex:1" />
+            <datalist id="serial-port-list"></datalist>
+            <button type="button" id="refresh-serial-ports" title="Rescan serial ports">Scan</button>
+          </div>
+        </div>
+        <div class="sr"><label>Baud Rate <span style="color:var(--muted);font-size:calc(var(--app-font-size) - 3px)">TNC computer-port speed (ABAUD)</span></label>
+          <select id="set-baud">
+            <option value="1200">1200</option>
+            <option value="2400">2400</option>
+            <option value="4800">4800</option>
+            <option value="9600" selected>9600</option>
+            <option value="19200">19200</option>
+            <option value="38400">38400</option>
+            <option value="57600">57600</option>
+            <option value="115200">115200</option>
+          </select>
+        </div>
+        <div class="sr"><label>Put TNC in KISS mode on connect <span style="color:var(--muted);font-size:calc(var(--app-font-size) - 3px)">Sends INTFACE KISS + RESET first</span></label><input id="set-tnc-init" type="checkbox" checked /></div>
+        <p class="hint" style="color:var(--muted);font-size:calc(var(--app-font-size) - 4px);margin:8px 0 0 0;line-height:1.4">A TNC in KISS mode is a dumb modem: its own PBBS, KA-Node, digipeating and monitor are inactive while connected. Disconnect puts it back at the command prompt, which brings them back.</p>
       </div>
       <div class="sg" id="kiss-settings-group" style="display:none"><h3>KISS TNC Parameters</h3>
         <div class="sr"><label>TX Delay (×10ms) <span style="color:var(--muted);font-size:calc(var(--app-font-size) - 3px)">PTT key-up delay before transmitting</span></label><input id="set-kiss-txdelay" type="number" min="0" max="255" value="30" /></div>
@@ -1071,6 +1122,11 @@ if(!window.__TAURI_INTERNALS__ && /[?&]preview\b/.test(location.search)){
 <h3>Fonts &amp; Looks</h3>
 <p><strong>App Font Size</strong> (10–25, default 18) is the master knob — the whole interface, top bar included, scales with it. <strong>Connected Mode</strong> and <strong>Unproto</strong> font sizes are offsets from that base (−5 to +5, default −2), so you set one overall size and fine-tune each pane. Settings also has the light/dark theme.</p>
 
+<h3>Hardware TNC (Serial KISS)</h3>
+<p>Set the protocol to <strong>Serial KISS (Kantronics)</strong>, pick the serial device (or type its path) and the TNC's computer-port baud rate. Leave <strong>Put TNC in KISS mode on connect</strong> on unless the TNC is already sitting in KISS: the app then waits for the TNC to acknowledge <code>INTFACE KISS</code> before it starts sending frames, and reports what the TNC actually answered if it refuses.</p>
+<p><strong>KISS disables the TNC's own features.</strong> While the app holds the TNC in KISS, its PBBS, KA-Node, digipeating and monitor are all inactive — KISS turns the TNC into a modem and gives packet processing to the app. Disconnecting sends the KISS exit sequence and puts the TNC back at the <code>cmd:</code> prompt, so those features come back.</p>
+<p>Two cases where the TNC can be left in KISS by accident: the app is killed or crashes (no disconnect runs), or another program opens the port. KISS mode survives a power cycle, so the TNC will boot straight back into it. The <strong>TNC console</strong> button (<span class="key">&gt;_</span>, top bar, serial only) fixes that: it leaves KISS, gives you the command prompt, and offers to put the TNC back into KISS when you close it.</p>
+
 <h3>Tips</h3>
 <p>
 - <strong>Auto-connect</strong> — enable in Settings to connect on startup.<br>
@@ -1088,6 +1144,26 @@ if(!window.__TAURI_INTERNALS__ && /[?&]preview\b/.test(location.search)){
 </div>
 </div>
 
+
+<!-- TNC COMMAND CONSOLE (serial only — leaves KISS mode) -->
+<div id="tnc-overlay" class="overlay">
+  <div id="tnc-confirm">
+    <p id="tnc-confirm-text"></p>
+    <div id="tnc-confirm-btns">
+      <button id="tnc-confirm-no">Cancel</button>
+      <button id="tnc-confirm-yes">Disconnect and open console</button>
+    </div>
+  </div>
+  <div id="tnc-dialog">
+    <h2>TNC Console<span id="tnc-device-label">—</span><button class="close-s" id="tnc-close-btn">&#10005;</button></h2>
+    <div id="tnc-output" spellcheck="false"></div>
+    <div id="tnc-input-row">
+      <input id="tnc-input" placeholder="Type a TNC command" spellcheck="false" autocomplete="off" />
+      <button id="tnc-send">Send</button>
+    </div>
+    <label id="tnc-kiss-back-row"><input type="checkbox" id="tnc-enter-kiss" checked /> Put the TNC back into KISS mode when the port is closed</label>
+  </div>
+</div>
 
 <!-- PBBS ADMIN CONSOLE (local — no RF) -->
 <div id="pbbs-overlay" class="overlay">
