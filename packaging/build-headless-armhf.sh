@@ -13,7 +13,7 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
-  build-essential pkg-config curl ca-certificates git dpkg-dev file rsync \
+  build-essential pkg-config libudev-dev curl ca-certificates git dpkg-dev file rsync \
   >/tmp/apt.log 2>&1 || { tail -40 /tmp/apt.log; exit 1; }
 
 if ! command -v cargo >/dev/null; then
@@ -60,7 +60,7 @@ Installed-Size: $SIZE_KB
 Maintainer: K2KDesktop
 Section: hamradio
 Priority: optional
-Depends: libc6, libgcc-s1
+Depends: libc6, libgcc-s1, libudev1
 Description: K2K Packet Desktop - browser-served backend (no GUI toolkit)
  The full K2K packet terminal: the same AX.25/KISS/AGW engine, settings,
  message board and logs as the desktop app, served to a browser over HTTP
