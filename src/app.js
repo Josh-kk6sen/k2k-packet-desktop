@@ -1033,11 +1033,12 @@ function applyPanelVisibility() {
 // Now the page asks the backend what it holds and adopts that:
 //   * TCP/AGWPE — same host and port
 //   * KISS-SERIAL — same device path (the backend stores it in `host`)
-// Only an explicit Connect/Disconnect click changes the link.
+// Only an explicit Connect/Disconnect click changes the link. The same command
+// works in the desktop WebView and in a browser tab, so both shells show the
+// app's real status rather than the page's guesses.
 function backendState() {
-  if (!isWeb) return Promise.resolve(null);
-  return fetch("/api/state")
-    .then((r) => r.json())
+  return invoke("connection_snapshot")
+    .then((list) => ({ connections: list }))
     .catch(() => null);
 }
 
@@ -1055,7 +1056,6 @@ function endpointMatches(live, target) {
 }
 
 function adoptExistingConnection(target) {
-  if (!isWeb) return Promise.resolve(false);
   const t = target || configuredTarget();
   return backendState().then((st) => adoptFromList(st && st.connections, t));
 }
@@ -1063,7 +1063,6 @@ function adoptExistingConnection(target) {
 // Ask the backend for its state and render it. Called at page load and when
 // the backend reports a link it opened by itself.
 function syncWithBackend() {
-  if (!isWeb) return Promise.resolve(false);
   return backendState().then((st) => {
     if (!st) return false;
     if (adoptFromList(st.connections, configuredTarget())) return true;
@@ -1149,7 +1148,7 @@ async function loadSettings() {
       // does not dial. It asks the server what it has and renders that; if the
       // backend is still dialling, the `tnc-connected` event brings it in.
       setTimeout(syncWithBackend, 400);
-    } else if (isWeb) {
+    } else {
       // Even with auto-connect off, the page must show the app's real status.
       setTimeout(syncWithBackend, 400);
     }
@@ -1536,7 +1535,7 @@ listen("tnc-connected", (ev) => {
   }
   // The backend opened (or re-opened) this link on its own — the page did not
   // dial it. Render the app's status instead of leaving a stale "Disconnected".
-  if (isWeb && !conn) syncWithBackend();
+  if (!conn) syncWithBackend();
 });
 
 listen("tnc-disconnected", (ev) => {

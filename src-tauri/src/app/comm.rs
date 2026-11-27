@@ -7,6 +7,7 @@
 
 use crate::agw;
 use crate::kernel::{ax25, output::KernelOutput, session};
+use serde_json::{json, Value};
 use tokio::net::TcpStream;
 
 /// Turn a TCP connect failure into a sentence a non-networking user can act on.
@@ -719,4 +720,51 @@ mod tnc_error_message_tests {
         );
         assert!(m.contains("os error 4242"), "{m}");
     }
+}
+
+/// Live connection list, shaped exactly as both front-ends consume it.
+///
+/// Shared by the browser `/api/state` endpoint and the `connection_snapshot`
+/// command, so the desktop page and a browser tab see identical status
+/// without re-implementing the shape.
+pub async fn connections_json(state: &crate::session::AppState) -> serde_json::Value {
+    let core = state.core.lock().await;
+    let mut list = Vec::new();
+    for arc in &core.connections {
+        // Lock (don't try_lock): a connection that happens to be busy is still
+        // part of the state, and a snapshot that silently omits it looks like
+        // "not connected" in a newly opened tab.
+        {
+            let c = arc.lock().await;
+            let tabs: Vec<Value> = c
+                .info
+                .sessions
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.state != crate::session::Ax25ConnState::Disconnected)
+                .map(|(i, s)| {
+                    json!({
+                        "tab": i,
+                        "state": format!("{:?}", s.state),
+                        "remote": s.remote,
+                        "remoteSsid": s.remote_ssid,
+                    })
+                })
+                .collect();
+            list.push(json!({
+                "id": c.info.id,
+                "label": c.info.label,
+                "host": c.info.host,
+                "port": c.info.port,
+                "connected": c.info.connected,
+                "protocol": match c.protocol {
+                    crate::session::Protocol::KISS => "KISS",
+                    crate::session::Protocol::AGW => "AGW",
+                    crate::session::Protocol::SERIAL => "SERIAL",
+                },
+                "tabs": tabs,
+            }));
+        }
+    }
+    json!(list)
 }

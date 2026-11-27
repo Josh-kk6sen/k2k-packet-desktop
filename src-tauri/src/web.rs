@@ -198,7 +198,7 @@ async fn ws_loop(mut socket: WebSocket, ctx: Ctx) {
         "mode": "web",
         "dataDir": crate::storage::data_base_static().display().to_string(),
         "events": ctx.sink.snapshot(),
-        "connections": connections_json(&ctx.state).await,
+        "connections": crate::app::comm::connections_json(&ctx.state).await,
     });
     if socket
         .send(Message::Text(snapshot.to_string().into()))
@@ -245,51 +245,9 @@ async fn state_info(AxState(ctx): AxState<Ctx>) -> Json<Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "mode": "web",
         "dataDir": crate::storage::data_base_static().display().to_string(),
-        "connections": connections_json(&ctx.state).await,
+        "connections": crate::app::comm::connections_json(&ctx.state).await,
         "events": ctx.sink.snapshot(),
     }))
-}
-
-async fn connections_json(state: &AppState) -> Value {
-    let core = state.core.lock().await;
-    let mut list = Vec::new();
-    for arc in &core.connections {
-        // Lock (don't try_lock): a connection that happens to be busy is still
-        // part of the state, and a snapshot that silently omits it looks like
-        // "not connected" in a newly opened tab.
-        {
-            let c = arc.lock().await;
-            let tabs: Vec<Value> = c
-                .info
-                .sessions
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.state != crate::session::Ax25ConnState::Disconnected)
-                .map(|(i, s)| {
-                    json!({
-                        "tab": i,
-                        "state": format!("{:?}", s.state),
-                        "remote": s.remote,
-                        "remoteSsid": s.remote_ssid,
-                    })
-                })
-                .collect();
-            list.push(json!({
-                "id": c.info.id,
-                "label": c.info.label,
-                "host": c.info.host,
-                "port": c.info.port,
-                "connected": c.info.connected,
-                "protocol": match c.protocol {
-                    crate::session::Protocol::KISS => "KISS",
-                    crate::session::Protocol::AGW => "AGW",
-                    crate::session::Protocol::SERIAL => "SERIAL",
-                },
-                "tabs": tabs,
-            }));
-        }
-    }
-    json!(list)
 }
 
 async fn log_list() -> Response {
@@ -460,6 +418,8 @@ async fn dispatch(ctx: &Ctx, cmd: &str, a: &Value) -> Result<Value, String> {
         )
         .await
         .map(|_| Value::Null),
+        // Status for a page that opened after the backend dialled.
+        "connection_snapshot" => crate::commands::connection_snapshot_impl(st).await,
 
         // ── serial KISS (local hardware TNC) ──
         "connect_serial" => crate::commands::serial_connect_impl(

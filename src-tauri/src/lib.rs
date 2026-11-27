@@ -177,6 +177,7 @@ pub fn run() {
             history::remove_history,
             // Unified protocol commands
             commands::connect_to_server,
+            commands::connection_snapshot,
             commands::connect_session,
             commands::send_connected_data,
             commands::send_ui_frame,

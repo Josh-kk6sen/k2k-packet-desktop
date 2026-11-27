@@ -2804,6 +2804,25 @@ pub async fn agw_disconnect_server_impl(
     }
 }
 
+/// Live connection list for a front-end that opened after the link came up.
+///
+/// The page is a viewer: the backend dials, so a freshly loaded window/tab has
+/// no connection id of its own. This returns the same shape the browser
+/// `/api/state` endpoint serves, through the normal command seam, so desktop
+/// and `--web` render identical status.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn connection_snapshot(
+    state: tauri::State<'_, session::AppState>,
+) -> Result<serde_json::Value, String> {
+    connection_snapshot_impl(&state).await
+}
+
+pub async fn connection_snapshot_impl(
+    state: &session::AppState,
+) -> Result<serde_json::Value, String> {
+    Ok(crate::app::comm::connections_json(state).await)
+}
+
 // ── Daily Log Files ─────────────────────────────────────────
 //
 // The app writes one log file per day per kind into the app data dir
