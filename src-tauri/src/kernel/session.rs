@@ -2330,6 +2330,11 @@ enum Effect {
     /// engine can use the BBS store/config; reply lines are queued into
     /// `pending_out` and the first chunk is kicked out immediately.
     EngineFeed(SessionLoc, String),
+    /// Release a listener's server-pool slot after a peer-initiated teardown
+    /// (DISC/DM) or a refused connect. Without this the slot stays occupied
+    /// with a Disconnected session, so the PBBS badge keeps counting a user
+    /// who has gone away and the pool drains to "board full".
+    FreeServerSlot(SessionLoc),
     /// Send the next queued output chunk when the window is free (window-1).
     /// Pushed after an ACK frees the window and after an engine feed queues
     /// reply lines; the shared drain implementation lives in
@@ -2500,6 +2505,25 @@ impl DeferredOps {
                 Effect::DrainOutput(loc) => {
                     send_one_output_chunk(c, client_arc, loc, app_handle, my_callsign, my_ssid)
                         .await;
+                }
+                Effect::FreeServerSlot(loc) => {
+                    if let SessionLoc::Server(i) = loc {
+                        if let Some(slot) = c.server_sessions.get_mut(i) {
+                            if let Some(s) = slot.as_mut() {
+                                for h in [
+                                    s.keepalive_handle.take(),
+                                    s.retry_handle.take(),
+                                    s.sabm_handle.take(),
+                                ]
+                                .into_iter()
+                                .flatten()
+                                {
+                                    h.abort();
+                                }
+                            }
+                            *slot = None;
+                        }
+                    }
                 }
                 Effect::Emit(event, payload) => {
                     let _ = app_handle.emit(event, payload);
@@ -2705,6 +2729,11 @@ impl Ax25Session {
         self.state = Ax25ConnState::Disconnected;
         self.pending_ns = None;
         deferred.push(Effect::AbortKeepalive(self.loc));
+        // A board user who sent DISC (or DM) is gone: return the pool slot
+        // now. C-tabs are permanent and must never be freed.
+        if self.role == SessionRole::Server {
+            deferred.push(Effect::FreeServerSlot(self.loc));
+        }
         if !self.invisible {
             let _ = app_handle.emit(
                 "session-disconnected",
@@ -4358,6 +4387,43 @@ mod tests {
         assert_ne!(s.role, SessionRole::Server);
         assert_eq!(s.role, SessionRole::Client);
         assert_eq!(s.state, Ax25ConnState::Disconnected);
+    }
+
+    /// A board user who sends DISC (or DM) is gone: the teardown must queue a
+    /// slot release, or the pool keeps a Disconnected session and the PBBS
+    /// badge counts a user who has left. C-tabs must never be freed.
+    #[test]
+    fn peer_teardown_frees_the_server_slot_but_not_a_tab() {
+        let out: std::sync::Arc<dyn crate::kernel::output::KernelOutput> =
+            std::sync::Arc::new(crate::kernel::output::NullOutput);
+
+        let mut board = server_session();
+        board.loc = SessionLoc::Server(0);
+        board.state = Ax25ConnState::Connected;
+        let mut d = DeferredOps::new();
+        d.push(Effect::AbortKeepalive(board.loc));
+        board.disconnect_link("Remote disconnected", &mut d, &out);
+        let effects = d.take_effects();
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::FreeServerSlot(SessionLoc::Server(0)))),
+            "board teardown must release the pool slot"
+        );
+        assert_eq!(board.state, Ax25ConnState::Disconnected);
+
+        let mut tab = Ax25Session::new(1);
+        tab.role = SessionRole::Client;
+        tab.loc = SessionLoc::Tab(1);
+        tab.state = Ax25ConnState::Connected;
+        let mut d2 = DeferredOps::new();
+        tab.disconnect_link("Remote disconnected", &mut d2, &out);
+        assert!(
+            !d2.take_effects()
+                .iter()
+                .any(|e| matches!(e, Effect::FreeServerSlot(_))),
+            "a C-tab is permanent and must not be freed"
+        );
     }
 
     // ── Direct chat (operator-callsign listener) ─────────────

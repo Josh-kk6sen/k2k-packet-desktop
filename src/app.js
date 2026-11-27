@@ -1416,6 +1416,9 @@ $("#settings-save").onclick = async () => {
   hostEl.placeholder = "IP or hostname";
   try {
     await invoke("save_settings", { settings });
+    // Let the top-bar badges (PBBS, BEACON) re-read disk truth instead of
+    // waiting for the next page load to notice the change.
+    window.dispatchEvent(new CustomEvent("k2k-settings-saved"));
   } catch (e) {
     console.error("save failed", e);
   }

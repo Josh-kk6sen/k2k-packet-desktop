@@ -51,25 +51,32 @@ window.openPbbsAdmin = openPbbsAdmin;
   if (sendBtn) sendBtn.onclick = _pbbsSend;
   if (clearBtn) clearBtn.onclick = _pbbsClear;
   // Badge visibility — mirrors the beacon indicator. The settings-modal
-  // checkbox only populates once the modal has been opened — ask Rust for the
-  // live settings when the checkbox says off.
+  // checkbox only populates once the modal has been opened, so it cannot be
+  // the source of truth on a fresh load.
   var pbbsIndicator = document.getElementById("pbbs-indicator");
   var pbbsOverlayEl = document.getElementById("pbbs-overlay");
-  var _cachedMbOn = null;
+  // Disk truth for "message board enabled", NOT the settings checkbox. The
+  // checkbox is an unchecked placeholder in the static HTML until the Settings
+  // modal populates it, so trusting it hid the badge on a fresh load and only
+  // showed it after Settings had been opened and closed once.
+  var _mbOn = null;
+  async function refreshMbOn() {
+    try {
+      var s = await window.__TAURI_INTERNALS__.invoke("load_settings");
+      _mbOn = !!(s && s.messageBoardEnabled);
+    } catch (e) {}
+    return _mbOn;
+  }
+  // Re-read after any save so the badge follows a settings change without a
+  // reload (app.js dispatches this after save_settings succeeds).
+  window.addEventListener("k2k-settings-saved", function () { refreshMbOn(); });
   async function updatePbbsIndicator() {
+    if (_mbOn === null) await refreshMbOn();
     var mbCheckbox = document.getElementById("set-mb-enabled");
-    // Fast path: the checkbox (populated after Settings opens) is authoritative
-    // and avoids a load_settings IPC round-trip every 2s.
-    var on = !!(mbCheckbox && mbCheckbox.checked);
-    if (mbCheckbox) {
-      _cachedMbOn = on;
-    } else if (_cachedMbOn === null || !on) {
-      try {
-        var s = await window.__TAURI_INTERNALS__.invoke("load_settings");
-        on = !!(s && s.messageBoardEnabled);
-        _cachedMbOn = on;
-      } catch (e) {}
-    }
+    // A ticked box is live intent (the user just enabled it in the form), so
+    // it may show the badge; an unticked box proves nothing and must not hide
+    // a board that is enabled on disk.
+    var on = _mbOn === true || !!(mbCheckbox && mbCheckbox.checked);
     if (pbbsIndicator) {
       var open = pbbsOverlayEl && pbbsOverlayEl.classList.contains("open");
       pbbsIndicator.className = on ? "" : "hidden";

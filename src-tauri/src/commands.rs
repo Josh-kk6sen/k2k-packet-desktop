@@ -3041,7 +3041,20 @@ pub async fn pbbs_users_impl(state: &session::AppState) -> Result<PbbsUsers, Str
     let mut users = 0usize;
     for client in &core.connections {
         if let Ok(c) = client.try_lock() {
-            users += c.server_sessions.iter().flatten().count();
+            // Only live *board* sessions are users. The pool also holds
+            // direct-chat sessions (an inbound call to the operator's own
+            // callsign) and slots left in Disconnected while a teardown
+            // completes — neither is a board user, and counting them made the
+            // badge read "PBBS 1/4" with nobody on the board.
+            users += c
+                .server_sessions
+                .iter()
+                .flatten()
+                .filter(|s| {
+                    s.bbs.is_some()
+                        && s.state != crate::kernel::session::Ax25ConnState::Disconnected
+                })
+                .count();
         }
     }
     Ok(PbbsUsers {
