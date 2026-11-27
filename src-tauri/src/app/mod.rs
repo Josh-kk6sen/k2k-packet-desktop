@@ -12,8 +12,10 @@
 use tauri::AppHandle;
 
 pub mod comm;
+pub mod daily_log;
 pub mod out;
 pub mod state;
+pub mod supervisor;
 
 pub use out::Out;
 
@@ -26,6 +28,10 @@ pub use out::Out;
 #[cfg(feature = "desktop")]
 impl crate::kernel::output::KernelOutput for AppHandle {
     fn emit(&self, event: &str, payload: serde_json::Value) {
+        // Daily-file capture happens in the backend, not the page (see
+        // `app::daily_log`). Every kernel event passes through here or
+        // `Out::emit`; both tap, so exactly one of them writes each line.
+        crate::app::daily_log::record(event, &payload);
         tauri::Emitter::emit(self, event, payload)
             .map(|_| ())
             .unwrap_or(());

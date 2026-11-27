@@ -51,6 +51,10 @@ impl Out {
 
 impl KernelOutput for Out {
     fn emit(&self, event: &str, payload: serde_json::Value) {
+        // Backend daily-file capture (see `app::daily_log`) — the same tap
+        // exists on the desktop `AppHandle` path, so a log line never depends
+        // on a window or a browser tab being open.
+        crate::app::daily_log::record(event, &payload);
         match &*self.0 {
             #[cfg(feature = "desktop")]
             Inner::Tauri(handle) => {

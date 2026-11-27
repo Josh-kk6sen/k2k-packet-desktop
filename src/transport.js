@@ -23,7 +23,7 @@ export const isWeb = !(typeof window !== "undefined" && !!window.__TAURI_INTERNA
 const listeners = new Map(); // event name -> Set<fn({event, payload})>
 let ws = null;
 let wsOpen = false;
-let firstSnapshot = true;
+let lastSeq = 0; // newest event id this tab has dispatched
 let reconnectDelay = 500;
 let snapshotMeta = null;
 
@@ -71,16 +71,25 @@ function connect() {
     }
     if (data && data.type === "snapshot") {
       snapshotMeta = data;
-      if (firstSnapshot) {
-        // Replay in order: this reconstructs connection + session state and
-        // the monitor tail for a tab that was opened after the action.
-        firstSnapshot = false;
-        for (const ev of data.events || []) dispatch(ev.event, ev.payload);
+      // Replay in order, but only what this tab has not already dispatched.
+      // On the first connect that is the whole buffer (monitor tail + state);
+      // after a dropped socket (sleep, tab discard) it closes the gap without
+      // duplicating lines.
+      for (const ev of data.events || []) {
+        const seq = Number(ev.seq) || 0;
+        if (seq && seq <= lastSeq) continue;
+        if (seq) lastSeq = seq;
+        dispatch(ev.event, ev.payload);
       }
       dispatch("web-snapshot", data);
       return;
     }
-    if (data && data.event) dispatch(data.event, data.payload);
+    if (data && data.event) {
+      const seq = Number(data.seq) || 0;
+      if (seq && seq <= lastSeq) return; // already seen via the snapshot
+      if (seq) lastSeq = seq;
+      dispatch(data.event, data.payload);
+    }
   };
   ws.onclose = () => {
     wsOpen = false;

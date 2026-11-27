@@ -105,9 +105,15 @@ pub fn run_web(opts: WebOptions) -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|e| format!("Cannot start async runtime: {e}"))?;
-    let state = std::sync::Arc::new(session::AppState::new());
+    let state = session::AppState::new();
     let sink = web::Sink::new();
-    rt.block_on(async move { web::serve(state, sink, addr).await })
+    // The backend owns the TNC link: with auto-connect configured it dials at
+    // startup and keeps the link alive with no browser open, so the beacon and
+    // the message board run in the background as they should.
+    rt.block_on(async move {
+        crate::app::supervisor::spawn(state.clone(), app::Out::web(sink.clone()));
+        web::serve(state, sink, addr).await
+    })
 }
 
 /// Build and run the Tauri application.
@@ -270,6 +276,14 @@ pub fn run() {
 
             // Restore saved window position/size from last session
             let _ = restore_window_state(&handle);
+
+            // Same backend-owned link as headless mode: auto-connect (and
+            // re-dial after a link drop) runs in-process, not in the page.
+            let sup_state = app.state::<session::AppState>().inner().clone();
+            let sup_out = app::Out::tauri(handle.clone());
+            tauri::async_runtime::spawn(async move {
+                app::supervisor::spawn(sup_state, sup_out);
+            });
             Ok(())
         })
         .on_window_event(|window, event| {

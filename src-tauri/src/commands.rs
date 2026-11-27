@@ -498,36 +498,40 @@ pub(crate) fn spawn_beacon(
         const POLL_MS: u64 = 10_000;
         let mut sched = BeaconSched::default();
         loop {
-            {
-                let c = client_arc.lock().await;
-                if !c.info.connected {
-                    break;
-                }
-            }
-            let settings = crate::settings::load_settings_or_default();
-            let configured = crate::settings::beacon_configured(&settings);
-            let interval_secs = (settings.beacon_interval.max(1) * 60) as u64;
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0);
-            let (new_sched, send_now) = beacon_tick(
-                now_ms,
-                configured,
-                settings.beacon.trim(),
-                &settings.beacon_dest,
-                &settings.beacon_via,
-                interval_secs,
-                &sched,
-            );
-            sched = new_sched;
-            if send_now {
-                let mut c = client_arc.lock().await;
-                if !c.info.connected {
-                    break;
-                }
-                if let Err(e) = send_one_beacon(&mut c, &settings, is_agw, &app_handle).await {
-                    log_line(&format!("Beacon send failed: {}", e));
+            // A down link is a pause, not the end: the beacon task belongs to
+            // the process, not to a window. `abort_client_tasks` stops it for
+            // real when the connection itself is removed.
+            let link_up = client_arc.lock().await.info.connected;
+            if link_up {
+                let settings = crate::settings::load_settings_or_default();
+                let configured = crate::settings::beacon_configured(&settings);
+                let interval_secs = (settings.beacon_interval.max(1) * 60) as u64;
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                let (new_sched, send_now) = beacon_tick(
+                    now_ms,
+                    configured,
+                    settings.beacon.trim(),
+                    &settings.beacon_dest,
+                    &settings.beacon_via,
+                    interval_secs,
+                    &sched,
+                );
+                // The schedule is only advanced while the link is up, so an
+                // interval that came due during an outage fires on the first
+                // tick after reconnect instead of being silently swallowed.
+                sched = new_sched;
+                if send_now {
+                    let mut c = client_arc.lock().await;
+                    if c.info.connected {
+                        if let Err(e) =
+                            send_one_beacon(&mut c, &settings, is_agw, &app_handle).await
+                        {
+                            log_line(&format!("Beacon send failed: {}", e));
+                        }
+                    }
                 }
             }
             tokio::time::sleep(std::time::Duration::from_millis(POLL_MS)).await;
@@ -581,6 +585,10 @@ pub async fn kiss_connect_impl(
     ssid: u8,
 ) -> Result<(), String> {
     let addr = format!("{}:{}", host, port);
+
+    // An explicit connect (button, API or the backend supervisor) lifts the
+    // "operator disconnected on purpose" latch.
+    state.set_autoconnect_suppressed(false).await;
 
     // Drop any existing connection to the same host:port first (see
     // remove_connections_to) — prevents duplicate beacon timers when
@@ -716,6 +724,9 @@ pub async fn serial_connect_impl(
     // Same-endpoint guard as the TCP path: a serial device is identified by
     // its path, so baud 0 is never used for de-duplication.
     remove_connections_to(state, &device, 0).await;
+
+    // Explicit connect: clear the supervisor's "left down on purpose" latch.
+    state.set_autoconnect_suppressed(false).await;
 
     let (mut writer, mut reader) = crate::link::serial::open(&crate::link::serial::SerialConfig {
         path: device.clone(),
@@ -1352,6 +1363,10 @@ pub async fn kiss_disconnect(
 }
 
 pub async fn kiss_disconnect_impl(state: &session::AppState, id: String) -> Result<(), String> {
+    // The operator asked for the link to go down: the auto-connect supervisor
+    // must not put it straight back up.
+    state.set_autoconnect_suppressed(true).await;
+
     // A hardware TNC has no socket to close: it stays in KISS mode after we
     // stop talking, and in KISS it ignores every ASCII command, so the port is
     // dead to any other program (and to the next run of this app if the user
@@ -1439,6 +1454,7 @@ pub async fn agw_connect_impl(
     // remove_connections_to) — prevents duplicate beacon timers when
     // auto-connect fires and the user also clicks Connect manually.
     remove_connections_to(state, &host, port).await;
+    state.set_autoconnect_suppressed(false).await;
 
     let (reader, writer) = crate::app::comm::open_tcp_io(&addr, "AGWPE").await?;
     let my_call = if callsign.is_empty() {
@@ -2778,6 +2794,8 @@ pub async fn agw_disconnect_server_impl(
     state: &session::AppState,
     id: String,
 ) -> Result<(), String> {
+    // Explicit teardown: keep the auto-connect supervisor hands-off.
+    state.set_autoconnect_suppressed(true).await;
     let found = remove_connection_by_id(state, &id).await;
     if found {
         Ok(())
@@ -2790,9 +2808,10 @@ pub async fn agw_disconnect_server_impl(
 //
 // The app writes one log file per day per kind into the app data dir
 // (where settings.json lives): YYMMDD_raw.log, YYMMDD_unproto.log,
-// YYMMDD_connected.log, YYMMDD_admin.log, YYMMDD_settings.log. The raw
-// log is written by Rust (log_line); the others are fed by frontend
-// event listeners via append_log.
+// YYMMDD_connected.log, YYMMDD_admin.log, YYMMDD_settings.log. All of
+// them are written by the backend (the kernel's events are tapped in
+// `app::daily_log`); `append_log` stays exposed only for page-level
+// diagnostics such as JS errors.
 
 /// Append a line to today's log file of the given kind. Kinds are
 /// whitelisted so the frontend can never write outside the log dir.

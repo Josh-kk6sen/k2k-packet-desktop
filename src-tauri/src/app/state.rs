@@ -30,6 +30,11 @@ pub struct AppCore {
     /// disk only when the console is idle (at the command menu) so RF-side
     /// board activity shows up — never while a message is being composed.
     pub admin_bbs_store: Option<crate::bbs::BbsStore>,
+    /// Set when the operator explicitly disconnects the TNC link. The
+    /// auto-connect supervisor reads it and stays hands-off until an explicit
+    /// connect (or a restart) clears it — otherwise a deliberate Disconnect
+    /// would be undone five seconds later.
+    pub autoconnect_suppressed: bool,
 }
 
 impl AppCore {
@@ -38,6 +43,7 @@ impl AppCore {
             connections: Vec::new(),
             admin_bbs: None,
             admin_bbs_store: None,
+            autoconnect_suppressed: false,
         }
     }
     /// True when the named connection is an AGWPE (Direwolf) link.
@@ -138,14 +144,50 @@ impl AppCore {
 
 /// Global managed state handed to every `#[tauri::command]` via
 /// `tauri::State<'_, AppState>` in the app layer.
-pub struct AppState {
+///
+/// It is a cheap clone over one shared core, so the background auto-connect
+/// supervisor (and any other process-level task) can hold the same state the
+/// commands see. `Deref` keeps every existing `state.core.lock().await` call
+/// site working unchanged.
+pub struct AppStateInner {
     pub core: Mutex<AppCore>,
+}
+
+#[derive(Clone)]
+pub struct AppState(Arc<AppStateInner>);
+
+impl std::ops::Deref for AppState {
+    type Target = AppStateInner;
+    fn deref(&self) -> &AppStateInner {
+        &self.0
+    }
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AppState {
     pub fn new() -> Self {
-        Self {
+        Self(Arc::new(AppStateInner {
             core: Mutex::new(AppCore::new()),
-        }
+        }))
+    }
+
+    /// Clear/set the "operator disconnected on purpose" latch the auto-connect
+    /// supervisor honours. Called from the connect/disconnect command bodies so
+    /// it behaves identically on the desktop and in `--web` mode.
+    pub async fn set_autoconnect_suppressed(&self, suppressed: bool) {
+        self.core.lock().await.autoconnect_suppressed = suppressed;
+    }
+}
+
+// `Arc<AppState>`-style sharing without changing command signatures: the
+// supervisor holds an `AppState` clone.
+impl std::fmt::Debug for AppState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AppState")
     }
 }

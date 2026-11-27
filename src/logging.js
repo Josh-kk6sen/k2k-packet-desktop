@@ -30,25 +30,9 @@ window.openLogDir = function () {
   // NOTE: window.__TAURI__ is NOT exposed in this build (withGlobalTauri off),
   // so use the plugin:event|listen invoke path. __TAURI_INTERNALS__ is always
   // present inside Tauri.
-  function on(evt, fn) {
-    try {
-      var handler = window.__TAURI_INTERNALS__.transformCallback(function (ev) {
-        fn((ev && ev.payload !== undefined) ? ev.payload : ev);
-      });
-      window.__TAURI_INTERNALS__.invoke("plugin:event|listen", { event: evt, target: { kind: "Any" }, handler: handler })
-        .then(function () { logTo("raw", "log capture: listening " + evt); })
-        .catch(function (e) { logTo("raw", "log capture: FAILED " + evt + ": " + e); });
-    } catch (e) { logTo("raw", "log capture: error " + evt + ": " + e); }
-  }
-  // Unproto monitor data
-  on("unproto-frame", function (p) {
-    var hdr = (p.sent ? "TX " : "") + (p.radio_header ? p.radio_header : "");
-    logTo("unproto", "[" + logTs() + "] " + (hdr ? hdr + " " : "") + p.source + (p.dest ? " to " + p.dest : "") + " " + (p.frame_type || "UI") + (p.info ? (" " + p.info) : ""));
-  });
-  // Connected-mode tab conversation
-  on("session-iframe", function (p) { logTo("connected", "[" + logTs() + "] RX: " + p.text); });
-  on("session-sent", function (p) { logTo("connected", "[" + logTs() + "] TX: " + p.text); });
-  on("session-connecting", function (p) { logTo("connected", "[" + logTs() + "] connecting to " + (p.remote || "")); });
-  on("session-connected", function (p) { logTo("connected", "[" + logTs() + "] Connected to " + (p.remote || "")); });
-  on("session-disconnected", function (p) { logTo("connected", "[" + logTs() + "] disconnected: " + (p.reason || "")); });
+  //
+  // Daily-file capture (unproto / connected) is NOT done here any more: the
+  // backend taps its own event seam (`app::daily_log`), so the logs exist with
+  // no window and no tab open, and nothing is written twice. This module keeps
+  // only page-level diagnostics (JS errors, above).
 })();

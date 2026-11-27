@@ -244,6 +244,25 @@ async function disconnectTnc() {
   refreshTabBar();
 }
 
+// Backend-driven link loss (or a link the server closed under us): update the
+// UI only. Deliberately does NOT invoke a disconnect command.
+function renderLinkDown(message) {
+  conn = null;
+  clearTimeout(agwRegTimer);
+  setConnStatus("idle", "Disconnected");
+  sendBtn.disabled = true;
+  unprotoSend.disabled = true;
+  setConnectBtn("Connect");
+  hostEl.disabled = false;
+  portEl.disabled = false;
+  for (let i = 0; i < TAB_COUNT; i++) {
+    tabs[i].state = "disconnected";
+    tabs[i].remote = "";
+  }
+  refreshTabBar();
+  if (message) tabMsg(activeTab, "sys", message);
+}
+
 // tnc-console.js is a separate module: it needs to know whether a live
 // connection already owns the serial port, and needs the same teardown the
 // Disconnect button uses (kiss_disconnect also takes the TNC out of KISS).
@@ -299,10 +318,10 @@ async function connectTnc() {
     }, 100);
     return;
   }
-  // Browser front-end: this server may already hold the TNC connection
-  // because another tab dialled it. Reuse that connection instead of
-  // redialling (a second connect to the same host:port tears the first down).
-  if (!serial && (await adoptExistingConnection(hostv, Number(portv)))) return;
+  // Never dial over a live link: the backend owns it. Ask the server whether
+  // it already holds THIS endpoint (TCP host:port or serial device path) and
+  // adopt that instead of tearing it down and re-opening it.
+  if (await adoptExistingConnection(serial ? { device: hostv } : { host: hostv, port: Number(portv) })) return;
   const parts = callsign.split("-");
   const base = parts[0];
   const ssid = parseInt(parts[1]) || 0;
@@ -1004,32 +1023,65 @@ function applyPanelVisibility() {
   if (tc) tc.style.display = isSerial() ? "" : "none";
 }
 
-// ── Browser mode: share one TNC connection between tabs ───
+// ── Browser mode: the backend owns the TNC connection ─────
 //
-// Every browser tab talks to the SAME backend process, so there is only one
-// real TNC connection to have. A second tab used to dial its own connection,
-// which tears down the first (kiss_connect calls remove_connections_to for the
-// same host:port) — that dropped the live AX.25 link and left the older tab
-// sending against a dead id ("Connection not found"). Adopting the connection
-// the server already reports keeps the link up and every tab usable.
+// The page is a VIEWER. It never dials on load and never tears a link down:
+// a reload used to re-open the serial port (which aborts the beacon task,
+// drops AX.25 sessions and resets the beacon schedule) because the serial
+// branch skipped adoption entirely and the TCP branch only matched host+port.
 //
-// Desktop mode returns false: a WebView has its own backend, so there is
-// nothing to share.
-function adoptExistingConnection(host, port) {
-  if (!isWeb) return Promise.resolve(false);
-  // Ask the server, do NOT trust the page-load snapshot: it is only sent once
-  // per connection, so after a disconnect it still lists the dead connection
-  // and a re-Connect would "adopt" something that no longer exists.
+// Now the page asks the backend what it holds and adopts that:
+//   * TCP/AGWPE — same host and port
+//   * KISS-SERIAL — same device path (the backend stores it in `host`)
+// Only an explicit Connect/Disconnect click changes the link.
+function backendState() {
+  if (!isWeb) return Promise.resolve(null);
   return fetch("/api/state")
     .then((r) => r.json())
-    .then((st) => adoptFromList(st && st.connections, host, port))
-    .catch(() => false);
+    .catch(() => null);
 }
 
-function adoptFromList(list, host, port) {
-  const live = (list || []).find(
-    (c) => c.connected && c.host === host && Number(c.port) === Number(port)
-  );
+function configuredTarget() {
+  if (isSerial()) return { device: (settings.serialPort || "").trim() };
+  return { host: (settings.host || "").trim(), port: Number(settings.port) || 0 };
+}
+
+function endpointMatches(live, target) {
+  const proto = String(live.protocol || "").toUpperCase();
+  if (proto === "SERIAL" || target.device !== undefined) {
+    return live.host === target.device;
+  }
+  return live.host === target.host && Number(live.port) === Number(target.port);
+}
+
+function adoptExistingConnection(target) {
+  if (!isWeb) return Promise.resolve(false);
+  const t = target || configuredTarget();
+  return backendState().then((st) => adoptFromList(st && st.connections, t));
+}
+
+// Ask the backend for its state and render it. Called at page load and when
+// the backend reports a link it opened by itself.
+function syncWithBackend() {
+  if (!isWeb) return Promise.resolve(false);
+  return backendState().then((st) => {
+    if (!st) return false;
+    if (adoptFromList(st.connections, configuredTarget())) return true;
+    // Nothing up for our endpoint: say so plainly instead of showing a stale
+    // "Connected" from an earlier tab or an earlier link.
+    if (!conn) {
+      setConnStatus("idle", "Disconnected");
+      setConnectBtn("Connect");
+      sendBtn.disabled = true;
+      unprotoSend.disabled = true;
+    }
+    return false;
+  });
+}
+
+function adoptFromList(list, target) {
+  const t = target || configuredTarget();
+  const live = (list || []).find((c) => c.connected && endpointMatches(c, t));
   if (!live) return false;
   const liveIsSerial = String(live.protocol || "").toUpperCase() === "SERIAL";
   conn = {
@@ -1050,7 +1102,19 @@ function adoptFromList(list, host, port) {
   setConnectBtn("Disconnect", "disconnect");
   sendBtn.disabled = false;
   unprotoSend.disabled = false;
-  tabMsg(activeTab, "sys", "Using the TNC connection this server already has: " + live.host + ":" + live.port);
+  tabMsg(
+    activeTab,
+    "sys",
+    liveIsSerial
+      ? "Showing the server's live TNC link: " + live.host
+      : "Showing the server's live TNC link: " + live.host + ":" + live.port
+  );
+  // Live AX.25 sessions the backend is holding (e.g. a board user mid-call)
+  // are part of the app's status too, so name them rather than showing an
+  // empty tab bar.
+  (live.tabs || []).forEach((t2) => {
+    tabMsg(activeTab, "sys", `C${(t2.tab || 0) + 1} is already ${t2.state} with ${t2.remote || "?"}`);
+  });
   return true;
 }
 
@@ -1081,15 +1145,13 @@ async function loadSettings() {
     applyFontsAndTheme();
     const autoTarget = t.protocol === "KISS-SERIAL" ? t.serialPort : t.host;
     if (t.autoConnect && t.callsign && autoTarget) {
-      setTimeout(async () => {
-        // A browser front-end shares ONE backend between tabs. If another tab
-        // already holds the TNC connection, adopt it instead of dialling
-        // again: a second kiss_connect to the same host:port deliberately
-        // tears the first one down (remove_connections_to), which drops the
-        // live AX.25 link and leaves the older tab's connection id pointing at
-        // nothing — the "Connection not found" error on send.
-        if (!(await adoptExistingConnection(t.host, Number(t.port)))) connectBtn.click();
-      }, 500);
+      // The backend runs auto-connect itself (app::supervisor), so the page
+      // does not dial. It asks the server what it has and renders that; if the
+      // backend is still dialling, the `tnc-connected` event brings it in.
+      setTimeout(syncWithBackend, 400);
+    } else if (isWeb) {
+      // Even with auto-connect off, the page must show the app's real status.
+      setTimeout(syncWithBackend, 400);
     }
     $("#u-dedup-btn").classList.toggle("active", settings.deduplicatePackets);
     $("#u-simple-btn").classList.toggle("active", settings.simpleUnproto);
@@ -1470,11 +1532,20 @@ listen("tnc-connected", (ev) => {
     portEl.disabled = true;
     sendBtn.disabled = false;
     unprotoSend.disabled = false;
+    return;
   }
+  // The backend opened (or re-opened) this link on its own — the page did not
+  // dial it. Render the app's status instead of leaving a stale "Disconnected".
+  if (isWeb && !conn) syncWithBackend();
 });
 
 listen("tnc-disconnected", (ev) => {
-  if (conn && conn.id === ev.payload.id) disconnectTnc();
+  if (!conn || conn.id !== ev.payload.id) return;
+  // The backend marked the link down on its own. Do NOT call kiss_disconnect:
+  // that sends the KISS exit sequence to a serial TNC (taking it out of KISS)
+  // and latches auto-connect off. Render the truth and let the backend's
+  // supervisor re-dial.
+  renderLinkDown("TNC link down — the server is managing the connection.");
 });
 
 // ── Retry / ACK indicator ──

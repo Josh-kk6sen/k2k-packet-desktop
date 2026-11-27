@@ -51,6 +51,11 @@ const REPLAY_EVENTS: usize = 400;
 pub struct Sink {
     tx: broadcast::Sender<String>,
     history: Mutex<VecDeque<Value>>,
+    /// Monotonic event id. A tab that loses its socket (laptop sleep, browser
+    /// tab discard) reconnects, gets the snapshot, and then dispatches only the
+    /// events newer than the last one it saw — no gap and no duplicated lines
+    /// from replaying the whole buffer.
+    seq: std::sync::atomic::AtomicU64,
 }
 
 impl Sink {
@@ -59,12 +64,14 @@ impl Sink {
         Arc::new(Self {
             tx,
             history: Mutex::new(VecDeque::with_capacity(REPLAY_EVENTS)),
+            seq: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
     /// Record an event and push it to every connected browser.
     pub fn emit(&self, event: &str, payload: Value) {
-        let frame = json!({ "event": event, "payload": payload });
+        let seq = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let frame = json!({ "event": event, "payload": payload, "seq": seq });
         {
             let mut h = lock(&self.history);
             if h.len() == REPLAY_EVENTS {
@@ -92,7 +99,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[derive(Clone)]
 struct Ctx {
-    state: Arc<AppState>,
+    state: AppState,
     sink: Arc<Sink>,
     out: Out,
 }
@@ -100,7 +107,7 @@ struct Ctx {
 // ── Entry point ───────────────────────────────────────────
 
 /// Serve the browser front-end until the process is killed.
-pub async fn serve(state: Arc<AppState>, sink: Arc<Sink>, addr: String) -> Result<(), String> {
+pub async fn serve(state: AppState, sink: Arc<Sink>, addr: String) -> Result<(), String> {
     let ctx = Ctx {
         state,
         sink: sink.clone(),
@@ -243,7 +250,7 @@ async fn state_info(AxState(ctx): AxState<Ctx>) -> Json<Value> {
     }))
 }
 
-async fn connections_json(state: &Arc<AppState>) -> Value {
+async fn connections_json(state: &AppState) -> Value {
     let core = state.core.lock().await;
     let mut list = Vec::new();
     for arc in &core.connections {
@@ -406,7 +413,7 @@ async fn invoke(AxState(ctx): AxState<Ctx>, body: String) -> Response {
 }
 
 async fn dispatch(ctx: &Ctx, cmd: &str, a: &Value) -> Result<Value, String> {
-    let st = ctx.state.as_ref();
+    let st = &ctx.state;
     let out = &ctx.out;
     let r: Result<Value, String> = match cmd {
         // ── connection control ──

@@ -260,7 +260,8 @@ mod tests {
         // The unit echoes our C0 FF C0 exit frame: 0xC0 comes back as a bare
         // `$` (and as U+FFFD through from_utf8_lossy), including glued to the
         // prompt. None of it is information.
-        let raw = b"\xc0\xff\xc0\r\nKANTRONICS PACKET COMMUNICATOR III VERSION 6.0N\r\ncmd:    $\r\ncmd:";
+        let raw =
+            b"\xc0\xff\xc0\r\nKANTRONICS PACKET COMMUNICATOR III VERSION 6.0N\r\ncmd:    $\r\ncmd:";
         let out = clean(raw, true);
         assert!(out.contains("KANTRONICS"), "banner must survive: {out}");
         assert!(out.contains("cmd:"), "prompt must survive: {out}");
@@ -293,7 +294,11 @@ mod tests {
         // Every CR the open loop sends is answered with another `cmd:`.
         let raw = b"KANTRONICS PACKET COMMUNICATOR III VERSION 6.0N\r\ncmd:\r\ncmd:\r\ncmd:";
         let out = clean(raw, true);
-        assert_eq!(out.matches("cmd:").count(), 1, "prompt shown more than once: {out}");
+        assert_eq!(
+            out.matches("cmd:").count(),
+            1,
+            "prompt shown more than once: {out}"
+        );
     }
 
     #[test]
