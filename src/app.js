@@ -68,6 +68,7 @@ const DEFAULT_SETTINGS = {
   messageBoardSysops: "", messageBoardPrivacy: false,
   messageBoardPublicAliases: "ALL", messageBoardMaxPacketSize: 250,
   soundConnect: "ding", soundBell: "double", soundVolume: 70,
+  showEndpointBadge: true,
   theme: "dark", maxLines: 500,
   beaconEnabled: false, beacon: "", beaconInterval: 240, beaconDest: "BEACON", beaconVia: "",
   appFontSize: 18, connFontSize: -2, unprotoFontSize: -2,
@@ -216,6 +217,46 @@ function setConnectBtn(label, cls) {
   connectBtn.className = cls || "";
 }
 
+// ── Top-bar endpoint badge ──
+// Protocol on top, the endpoint it is actually talking to underneath (serial
+// device path, or IP:port). A live connection wins over the saved settings, so
+// an adopted backend link shows what is really open. Hidden entirely when the
+// Settings toggle is off.
+const PROTOCOL_LABELS = {
+  AGWPE: "TCP AGWPE",
+  KISS: "TCP KISS",
+  "KISS-SERIAL": "Serial KISS",
+};
+function renderEndpointBadge() {
+  const badge = document.getElementById("endpoint-badge");
+  if (!badge) return;
+  if (settings.showEndpointBadge === false) {
+    badge.classList.add("hidden");
+    return;
+  }
+  badge.classList.remove("hidden");
+  const proto = conn && conn.proto ? conn.proto : settings.protocol;
+  const serial = proto === "KISS-SERIAL";
+  const device = conn && conn.host ? conn.host : (settings.serialPort || "").trim();
+  const host = conn && conn.host ? conn.host : (settings.host || "").trim();
+  const port = conn && conn.port ? conn.port : Number(settings.port) || 0;
+  const protoEl = document.getElementById("endpoint-proto");
+  const addrEl = document.getElementById("endpoint-addr");
+  if (protoEl) protoEl.textContent = PROTOCOL_LABELS[proto] || proto || "—";
+  if (addrEl) {
+    addrEl.textContent = serial
+      ? device || "—"
+      : host
+        ? host + ":" + port
+        : "—";
+    addrEl.title = serial
+      ? device + " @ " + (Number(settings.baud) || 9600) + " baud"
+      : host + ":" + port;
+  }
+  badge.title = (conn ? "Connected — " : "Configured — ") +
+    (serial ? device : host + ":" + port);
+}
+
 // ── Connect / disconnect ──
 async function disconnectTnc() {
   if (!conn) return;
@@ -229,6 +270,7 @@ async function disconnectTnc() {
   conn.cx = false;
   conn = null;
   clearTimeout(agwRegTimer);
+  renderEndpointBadge();
   setConnStatus("idle", "Disconnected");
   sendBtn.disabled = true;
   unprotoSend.disabled = true;
@@ -249,6 +291,7 @@ async function disconnectTnc() {
 function renderLinkDown(message) {
   conn = null;
   clearTimeout(agwRegTimer);
+  renderEndpointBadge();
   setConnStatus("idle", "Disconnected");
   sendBtn.disabled = true;
   unprotoSend.disabled = true;
@@ -356,6 +399,7 @@ async function connectTnc() {
       await invoke(connCmd("kiss_connect", "agw_connect"), { id, label: base, host: hostv, port: portv, callsign: base, ssid });
     }
     conn.cx = true;
+    renderEndpointBadge();
     setConnStatus("connected", "Connected");
     sendBtn.disabled = false;
     unprotoSend.disabled = false;
@@ -1069,6 +1113,7 @@ function syncWithBackend() {
     // Nothing up for our endpoint: say so plainly instead of showing a stale
     // "Connected" from an earlier tab or an earlier link.
     if (!conn) {
+      renderEndpointBadge();
       setConnStatus("idle", "Disconnected");
       setConnectBtn("Connect");
       sendBtn.disabled = true;
@@ -1097,6 +1142,7 @@ function adoptFromList(list, target) {
   portEl.value = live.port;
   hostEl.disabled = true;
   portEl.disabled = true;
+  renderEndpointBadge();
   setConnStatus("connected", "Connected");
   setConnectBtn("Disconnect", "disconnect");
   sendBtn.disabled = false;
@@ -1142,6 +1188,7 @@ async function loadSettings() {
     if (t.unprotoVia) unprotoVia.value = t.unprotoVia;
     syncViaRevState();
     applyFontsAndTheme();
+    renderEndpointBadge();
     const autoTarget = t.protocol === "KISS-SERIAL" ? t.serialPort : t.host;
     if (t.autoConnect && t.callsign && autoTarget) {
       // The backend runs auto-connect itself (app::supervisor), so the page
@@ -1243,6 +1290,9 @@ const SETTING_FIELDS = [
   { id: "set-mb-maxpacket", key: "messageBoardMaxPacketSize",
     pull: (el) => Math.min(256, Math.max(32, parseInt(el.value) || 250)),
     push: (el, v) => { el.value = v || 250; } },
+  { id: "set-show-endpoint", key: "showEndpointBadge",
+    pull: (el) => el.checked,
+    push: (el, v) => { el.checked = v !== false; } },
   { id: "set-beacon-enabled", key: "beaconEnabled",
     pull: (el) => el.checked,
     push: (el, v) => { el.checked = !!v; } },
@@ -1411,6 +1461,7 @@ $("#settings-save").onclick = async () => {
   base.unprotoVia = unprotoVia.value.trim();
   settings = base;
   applyFontsAndTheme();
+  renderEndpointBadge();
   hostEl.value = settings.host;
   portEl.value = settings.port;
   hostEl.placeholder = "IP or hostname";
@@ -1528,6 +1579,7 @@ listen("unproto-frame", (ev) => {
 listen("tnc-connected", (ev) => {
   if (conn && conn.id === ev.payload.id) {
     conn.cx = true;
+    renderEndpointBadge();
     setConnStatus("connected", "Connected");
     setConnectBtn("Disconnect", "disconnect");
     hostEl.disabled = true;

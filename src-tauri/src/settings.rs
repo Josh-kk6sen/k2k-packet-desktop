@@ -99,6 +99,8 @@ pub struct AppSettings {
     pub sound_connect: String, // sound played when a station connects to us ("none" | ding | double | chime | beep | chirp)
     pub sound_bell: String,    // sound played on a remote :BELL / :RING
     pub sound_volume: u32,     // 0–100
+    // ── Top-bar endpoint badge ──
+    pub show_endpoint_badge: bool, // protocol + serial port / ip:port next to Connect
 }
 
 impl Default for AppSettings {
@@ -156,6 +158,7 @@ impl Default for AppSettings {
             sound_connect: "ding".to_string(),
             sound_bell: "double".to_string(),
             sound_volume: 70,
+            show_endpoint_badge: true,
         }
     }
 }

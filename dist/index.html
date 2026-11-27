@@ -398,6 +398,14 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); color: var(-
 #fullscreen-btn{background:none;border:1px solid var(--border);color:var(--text2);border-radius:4px;padding:2px 7px;font-size:inherit;cursor:pointer;margin-left:1px;line-height:1.2}
 #fullscreen-btn:hover{color:var(--text);border-color:var(--text2)}
 #connect-btn:hover{background:var(--green-dim)}
+/* Endpoint badge — protocol above, serial port / ip:port below, beside the
+   Connect button. Hidden when the Settings toggle is off. */
+#conn-row{display:flex;align-items:center;gap:8px;width:100%;min-width:0}
+#endpoint-badge{display:flex;flex-direction:column;line-height:1.15;min-width:0;font-size:calc(1em * 0.82)}
+#endpoint-badge.hidden{display:none}
+#endpoint-proto{font-weight:600;color:var(--green);white-space:nowrap}
+#endpoint-addr{color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:24ch}
+
 #connect-btn.connecting{background:var(--yellow);color:#000;cursor:progress}
 #connect-btn.connecting:hover{background:var(--yellow)}
 #connect-btn.disconnect{background:var(--red)}
@@ -763,7 +771,7 @@ if(!window.__TAURI_INTERNALS__ && /[?&]preview\b/.test(location.search)){
   }
 }
 </script>
-  <script type="module" crossorigin src="/assets/index-1MUhM58V.js"></script>
+  <script type="module" crossorigin src="/assets/index-DPL5vUb8.js"></script>
 </head>
 <body>
 <div id="app">
@@ -776,7 +784,13 @@ if(!window.__TAURI_INTERNALS__ && /[?&]preview\b/.test(location.search)){
           <input id="host" readonly placeholder="None" aria-hidden="true" />
           <input id="port" type="number" readonly value="8000" min="1" max="65535" aria-hidden="true" />
         </div>
-        <button id="connect-btn">Connect</button>
+        <div id="conn-row">
+          <button id="connect-btn">Connect</button>
+          <div id="endpoint-badge" title="Protocol and endpoint of the TNC link">
+            <span id="endpoint-proto">—</span>
+            <span id="endpoint-addr">—</span>
+          </div>
+        </div>
       </div>
     </div>
     <div id="badge-row">
@@ -893,6 +907,7 @@ if(!window.__TAURI_INTERNALS__ && /[?&]preview\b/.test(location.search)){
           </div>
         </div>
         <div class="sr"><label>Auto-Connect on Start</label><input id="set-autoconnect" type="checkbox" /></div>
+        <div class="sr"><label>Show Endpoint in Top Bar <span style="color:var(--muted);font-size:calc(var(--app-font-size) - 3px)">Protocol and serial port / IP:port beside the Connect button</span></label><input id="set-show-endpoint" type="checkbox" /></div>
       </div>
       <div class="sg" id="tcp-settings-group"><h3 id="tcp-settings-title">TCP KISS (Direwolf)</h3>
         <div class="sr" id="row-host"><label>Host <span style="color:var(--muted);font-size:calc(var(--app-font-size) - 3px)">IP or hostname of the TNC/Direwolf</span></label><input id="set-host" placeholder="127.0.0.1" /></div>

@@ -392,6 +392,14 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); color: var(-
 #fullscreen-btn{background:none;border:1px solid var(--border);color:var(--text2);border-radius:4px;padding:2px 7px;font-size:12px;cursor:pointer;margin-left:1px;line-height:1.2}
 #fullscreen-btn:hover{color:var(--text);border-color:var(--text2)}
 #connect-btn:hover{background:var(--green-dim)}
+/* Endpoint badge — protocol above, serial port / ip:port below, beside the
+   Connect button. Hidden when the Settings toggle is off. */
+#conn-row{display:flex;align-items:center;gap:8px;width:100%;min-width:0}
+#endpoint-badge{display:flex;flex-direction:column;line-height:1.15;min-width:0;font-size:calc(1em * 0.82)}
+#endpoint-badge.hidden{display:none}
+#endpoint-proto{font-weight:600;color:var(--green);white-space:nowrap}
+#endpoint-addr{color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:24ch}
+
 #connect-btn.disconnect{background:var(--red)}
 #connect-btn.disconnect:hover{background:#da3633}
 
