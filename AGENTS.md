@@ -20,7 +20,7 @@ machine, and also runs headless (`--web`) as a browser-served app.
 | `src/styles/main.css` | All CSS, including `[data-theme="…"]` blocks |
 | `src-tauri/src/kernel/` | AX.25 state machine, frame encode/decode, NET/ROM decode |
 | `src-tauri/src/app/` | Application core, `Out` sink, monitor formatting |
-| `src-tauri/src/commands.rs` | Tauri command wrappers |
+| `src-tauri/src/commands/` | Command layer: `mod.rs` (shared helpers + the `#[tauri::command]` wrappers), `link_ctl.rs`, `agw_ctl.rs`, `ax25_ctl.rs`, `console_ctl.rs`, `runtime.rs` (readers + beacon) |
 | `src-tauri/src/web.rs` | Headless browser dispatcher |
 | `src-tauri/src/{kiss,agw}.rs` | KISS and AGWPE transports (separate code paths) |
 | `tests/frontend/smoke_test.mjs` | Frontend smoke test (jsdom) |
