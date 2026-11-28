@@ -1358,11 +1358,16 @@ pub async fn ax25_send_ui_impl(
 pub async fn kiss_disconnect(
     id: String,
     state: tauri::State<'_, session::AppState>,
+    app_handle: tauri::AppHandle,
 ) -> Result<(), String> {
-    kiss_disconnect_impl(&state, id).await
+    kiss_disconnect_impl(&state, crate::app::Out::tauri(app_handle), id).await
 }
 
-pub async fn kiss_disconnect_impl(state: &session::AppState, id: String) -> Result<(), String> {
+pub async fn kiss_disconnect_impl(
+    state: &session::AppState,
+    app_handle: crate::app::Out,
+    id: String,
+) -> Result<(), String> {
     // The operator asked for the link to go down: the auto-connect supervisor
     // must not put it straight back up.
     state.set_autoconnect_suppressed(true).await;
@@ -1372,11 +1377,18 @@ pub async fn kiss_disconnect_impl(state: &session::AppState, id: String) -> Resu
     // dead to any other program (and to the next run of this app if the user
     // turned the setup step off). Leave it as we found it — send the KISS exit
     // sequence so it drops back to command mode.
+    let mut closed_endpoint: Option<(String, String, u16)> = None;
+    let mut sent_kiss_exit = false;
     {
         let client_arc = find_client(state, &id).await;
         if let Some(arc) = client_arc {
             let mut c = arc.lock().await;
             let serial = matches!(c.protocol, session::Protocol::SERIAL);
+            closed_endpoint = Some((
+                format!("{:?}", c.protocol),
+                c.info.host.clone(),
+                c.info.port,
+            ));
             // Only a session that put the TNC INTO KISS may take it out again;
             // writing the exit frame into a terminal-mode session just puts
             // junk on the user's screen.
@@ -1386,6 +1398,7 @@ pub async fn kiss_disconnect_impl(state: &session::AppState, id: String) -> Resu
                     .map(|mut set| set.remove(&id))
                     .unwrap_or(false);
             if serial && entered_kiss {
+                sent_kiss_exit = true;
                 if let Some(session::ClientStream::Serial(w)) = c.stream.as_mut() {
                     use tokio::io::AsyncWriteExt;
                     // The padded exit frame leaves KISS; the CR wakes the command
@@ -1404,11 +1417,35 @@ pub async fn kiss_disconnect_impl(state: &session::AppState, id: String) -> Resu
     }
 
     let found = remove_connection_by_id(state, &id).await;
-    if found {
-        Ok(())
-    } else {
-        Err("Connection not found".to_string())
+    if !found {
+        return Err("Connection not found".to_string());
     }
+    // Tell every open viewer the link is down. The operator's click used to be
+    // silent: the page flipped its own button and nothing else heard about it,
+    // so the monitor showed no "TNC disconnected" line and a second tab kept
+    // claiming "Connected". One event, all viewers, and the daily log too.
+    let (proto, host, port) = closed_endpoint.unwrap_or_default();
+    let endpoint = if port == 0 {
+        host.clone()
+    } else {
+        format!("{host}:{port}")
+    };
+    let _ = app_handle.emit(
+        "tnc-disconnected",
+        serde_json::json!({
+            "id": id,
+            "reason": "operator",
+            "protocol": proto,
+            "host": host,
+            "port": port,
+            "kiss_exit": sent_kiss_exit,
+        }),
+    );
+    log_line(&format!(
+        "TNC link closed by operator: {} {}",
+        proto, endpoint
+    ));
+    Ok(())
 }
 
 // ── Disconnect whatever link is up ───────────────────────
@@ -1427,11 +1464,15 @@ pub async fn kiss_disconnect_impl(state: &session::AppState, id: String) -> Resu
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn disconnect_link(
     state: tauri::State<'_, session::AppState>,
+    app_handle: tauri::AppHandle,
 ) -> Result<Vec<String>, String> {
-    disconnect_link_impl(&state).await
+    disconnect_link_impl(&state, crate::app::Out::tauri(app_handle)).await
 }
 
-pub async fn disconnect_link_impl(state: &session::AppState) -> Result<Vec<String>, String> {
+pub async fn disconnect_link_impl(
+    state: &session::AppState,
+    app_handle: crate::app::Out,
+) -> Result<Vec<String>, String> {
     // Deliberate teardown: the supervisor must not re-dial five seconds later.
     state.set_autoconnect_suppressed(true).await;
 
@@ -1450,9 +1491,9 @@ pub async fn disconnect_link_impl(state: &session::AppState) -> Result<Vec<Strin
         // rather than re-implementing the order here.
         let is_agw = connection_is_agw(state, &id).await;
         let res = if is_agw {
-            agw_disconnect_server_impl(state, id.clone()).await
+            agw_disconnect_server_impl(state, app_handle.clone(), id.clone()).await
         } else {
-            kiss_disconnect_impl(state, id.clone()).await
+            kiss_disconnect_impl(state, app_handle.clone(), id.clone()).await
         };
         match res {
             Ok(()) => closed.push(id),
@@ -2837,22 +2878,28 @@ pub async fn agw_send_ui_impl(
 pub async fn agw_disconnect_server(
     id: String,
     state: tauri::State<'_, session::AppState>,
+    app_handle: tauri::AppHandle,
 ) -> Result<(), String> {
-    agw_disconnect_server_impl(&state, id).await
+    agw_disconnect_server_impl(&state, crate::app::Out::tauri(app_handle), id).await
 }
 
 pub async fn agw_disconnect_server_impl(
     state: &session::AppState,
+    app_handle: crate::app::Out,
     id: String,
 ) -> Result<(), String> {
     // Explicit teardown: keep the auto-connect supervisor hands-off.
     state.set_autoconnect_suppressed(true).await;
     let found = remove_connection_by_id(state, &id).await;
-    if found {
-        Ok(())
-    } else {
-        Err("Connection not found".to_string())
+    if !found {
+        return Err("Connection not found".to_string());
     }
+    let _ = app_handle.emit(
+        "tnc-disconnected",
+        serde_json::json!({ "id": id, "reason": "operator" }),
+    );
+    log_line(&format!("AGWPE link closed by operator: {id}"));
+    Ok(())
 }
 
 /// Live connection list for a front-end that opened after the link came up.

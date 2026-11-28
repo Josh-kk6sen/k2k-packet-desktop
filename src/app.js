@@ -260,10 +260,6 @@ function renderEndpointBadge() {
 // ── Connect / disconnect ──
 async function disconnectTnc() {
   if (!conn) return;
-  const wasSerial = isSerial();
-  // What THIS session did, not what the setting says now: the user can toggle
-  // "put TNC in KISS on connect" while connected.
-  const leftKiss = conn.enteredKiss === true;
   // Ask the backend to take down whatever link is up, NOT a cached id. The
   // page is a viewer: if the supervisor re-dialled after a reader failure, the
   // backend's id has changed and an id-addressed disconnect fails with
@@ -291,7 +287,10 @@ async function disconnectTnc() {
     setConnectBtn("Disconnect", "disconnect");
     return;
   }
-  conn.cx = false;
+  // The backend's tnc-disconnected event carries the message for the monitor,
+  // so the transcript line is written once, in one place. Guard the cleanup:
+  // that event may have already arrived and nulled `conn`.
+  if (conn) conn.cx = false;
   conn = null;
   clearTimeout(agwRegTimer);
   renderEndpointBadge();
@@ -301,11 +300,6 @@ async function disconnectTnc() {
   setConnectBtn("Connect");
   hostEl.disabled = false;
   portEl.disabled = false;
-  if (wasSerial) {
-    tabMsg(activeTab, "sys", leftKiss
-      ? "KISS mode DISABLED — the TNC is back at its command prompt (PBBS/KA-Node live again)"
-      : "Serial link closed — KISS mode was not in use, nothing sent to the TNC");
-  }
   for (let i = 0; i < TAB_COUNT; i++) { tabs[i].state = "disconnected"; tabs[i].remote = ""; }
   refreshTabBar();
 }
@@ -1619,7 +1613,20 @@ listen("tnc-connected", (ev) => {
 });
 
 listen("tnc-disconnected", (ev) => {
-  if (!conn || conn.id !== ev.payload.id) return;
+  const p = ev.payload || {};
+  const addr = p.port ? `${p.host}:${p.port}` : p.host || "";
+  // An operator Disconnect is the backend's event too: it used to be silent, so
+  // the monitor showed nothing and a second tab kept saying "Connected". One
+  // event, every viewer, one message.
+  if (p.reason === "operator") {
+    const msg = p.kiss_exit
+      ? `TNC link closed — ${addr} (KISS mode DISABLED; the TNC is back at its command prompt)`
+      : `TNC link closed — ${addr}`;
+    if (conn) renderLinkDown(msg);
+    else tabMsg(activeTab, "sys", msg);
+    return;
+  }
+  if (!conn || conn.id !== p.id) return;
   // The backend marked the link down on its own. Do NOT call kiss_disconnect:
   // that sends the KISS exit sequence to a serial TNC (taking it out of KISS)
   // and latches auto-connect off. Render the truth and let the backend's
