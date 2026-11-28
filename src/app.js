@@ -288,20 +288,10 @@ async function disconnectTnc() {
     return;
   }
   // The backend's tnc-disconnected event carries the message for the monitor,
-  // so the transcript line is written once, in one place. Guard the cleanup:
-  // that event may have already arrived and nulled `conn`.
-  if (conn) conn.cx = false;
-  conn = null;
-  clearTimeout(agwRegTimer);
-  renderEndpointBadge();
-  setConnStatus("idle", "Disconnected");
-  sendBtn.disabled = true;
-  unprotoSend.disabled = true;
-  setConnectBtn("Connect");
-  hostEl.disabled = false;
-  portEl.disabled = false;
-  for (let i = 0; i < TAB_COUNT; i++) { tabs[i].state = "disconnected"; tabs[i].remote = ""; }
-  refreshTabBar();
+  // so the transcript line is written once, in one place. One teardown render
+  // for both "operator closed it" and "the backend lost it": renderLinkDown
+  // is idempotent and tolerates the event having already nulled `conn`.
+  renderLinkDown();
 }
 
 // Backend-driven link loss (or a link the server closed under us): update the
@@ -326,7 +316,8 @@ function renderLinkDown(message) {
 
 // tnc-console.js is a separate module: it needs to know whether a live
 // connection already owns the serial port, and needs the same teardown the
-// Disconnect button uses (kiss_disconnect also takes the TNC out of KISS).
+// Disconnect button uses (disconnect_link, which also takes the TNC out of
+// KISS for a serial link).
 // The console module also needs the configured target (it must work when the
 // Settings modal has never been opened, where its inputs are still empty) and a
 // way to write to the visible session log.
@@ -398,7 +389,6 @@ async function connectTnc() {
       port: portv,
       cx: false,
       proto: serial ? "KISS-SERIAL" : settings.protocol,
-      enteredKiss: serial && settings.tncInitKiss !== false,
     };
     if (serial) {
       // Hardware TNC on a serial port: the backend opens the device, runs the
@@ -1145,6 +1135,9 @@ function adoptFromList(list, target) {
   const t = target || configuredTarget();
   const live = (list || []).find((c) => c.connected && endpointMatches(c, t));
   if (!live) return false;
+  // Already showing this exact link (page load + tnc-connected both sync): do
+  // not repeat the "Showing the server's live TNC link" line.
+  if (conn && conn.id === live.id) return true;
   const liveIsSerial = String(live.protocol || "").toUpperCase() === "SERIAL";
   conn = {
     id: live.id,
@@ -1152,9 +1145,6 @@ function adoptFromList(list, target) {
     port: live.port,
     cx: true,
     proto: liveIsSerial ? "KISS-SERIAL" : settings.protocol,
-    // The server does not report this; an adopted serial session used whatever
-    // the setting says, since the adopting tab did not dial it.
-    enteredKiss: liveIsSerial && settings.tncInitKiss !== false,
   };
   hostEl.value = live.host;
   portEl.value = live.port;
@@ -1207,16 +1197,11 @@ async function loadSettings() {
     syncViaRevState();
     applyFontsAndTheme();
     renderEndpointBadge();
-    const autoTarget = t.protocol === "KISS-SERIAL" ? t.serialPort : t.host;
-    if (t.autoConnect && t.callsign && autoTarget) {
-      // The backend runs auto-connect itself (app::supervisor), so the page
-      // does not dial. It asks the server what it has and renders that; if the
-      // backend is still dialling, the `tnc-connected` event brings it in.
-      setTimeout(syncWithBackend, 400);
-    } else {
-      // Even with auto-connect off, the page must show the app's real status.
-      setTimeout(syncWithBackend, 400);
-    }
+    // The backend runs auto-connect itself (app::supervisor), so the page never
+    // dials. It asks the server what it has and renders that; if the backend is
+    // still dialling, the `tnc-connected` event brings it in. This runs with
+    // auto-connect on or off — the page always shows the app's real status.
+    setTimeout(syncWithBackend, 400);
     $("#u-dedup-btn").classList.toggle("active", settings.deduplicatePackets);
     $("#u-simple-btn").classList.toggle("active", settings.simpleUnproto);
     $("#u-only-btn").classList.toggle("active", settings.onlyUnproto);
