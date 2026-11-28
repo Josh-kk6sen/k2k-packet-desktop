@@ -264,9 +264,33 @@ async function disconnectTnc() {
   // What THIS session did, not what the setting says now: the user can toggle
   // "put TNC in KISS on connect" while connected.
   const leftKiss = conn.enteredKiss === true;
+  // Ask the backend to take down whatever link is up, NOT a cached id. The
+  // page is a viewer: if the supervisor re-dialled after a reader failure, the
+  // backend's id has changed and an id-addressed disconnect fails with
+  // "Connection not found" — the old code swallowed that and showed
+  // "Disconnected" while the service kept the TNC link open.
+  let closeErr = null;
   try {
-    await invoke(connCmd("kiss_disconnect", "agw_disconnect_server"), { id: conn.id });
+    await invoke("disconnect_link");
+  } catch (e) {
+    closeErr = String(e && e.message ? e.message : e);
+  }
+  // Confirm against the backend instead of trusting the click. If a link is
+  // still up, say so and leave the button on Disconnect — a UI that claims to
+  // be disconnected while the TNC is still keyed is worse than an error.
+  let stillUp = false;
+  try {
+    const st = await backendState();
+    stillUp = !!(st && st.connections && st.connections.some((c) => c.connected));
   } catch (e) {}
+  if (stillUp) {
+    tabMsg(activeTab, "sys",
+      "Disconnect FAILED — the service still holds the TNC link" +
+      (closeErr ? " (" + closeErr + ")" : "") + ". The link is still up.");
+    setConnStatus("connected", "Connected");
+    setConnectBtn("Disconnect", "disconnect");
+    return;
+  }
   conn.cx = false;
   conn = null;
   clearTimeout(agwRegTimer);
@@ -1588,9 +1612,10 @@ listen("tnc-connected", (ev) => {
     unprotoSend.disabled = false;
     return;
   }
-  // The backend opened (or re-opened) this link on its own — the page did not
-  // dial it. Render the app's status instead of leaving a stale "Disconnected".
-  if (!conn) syncWithBackend();
+  // Either the backend opened this link on its own (the page did not dial it),
+  // or it re-dialled and the id changed under us. Both mean the page's cached
+  // id is stale, so re-adopt from the backend rather than keeping a dead id.
+  syncWithBackend();
 });
 
 listen("tnc-disconnected", (ev) => {

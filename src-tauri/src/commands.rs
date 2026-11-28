@@ -1411,6 +1411,57 @@ pub async fn kiss_disconnect_impl(state: &session::AppState, id: String) -> Resu
     }
 }
 
+// ── Disconnect whatever link is up ───────────────────────
+//
+// The page is a viewer: it does not own the link. A front-end can therefore
+// hold a connection id that the backend has already replaced — the supervisor
+// re-dials after a reader failure and stamps a fresh id — and a disconnect
+// addressed to that stale id fails with "Connection not found". The page used
+// to swallow that error and paint "Disconnected" while the service kept the
+// TNC link open, which is worse than useless: it says the opposite of the
+// truth.
+//
+// So an operator's Disconnect does not name an id. It asks the backend to take
+// down whatever link is up, which is what the single-link UI means by the word.
+/// Tear down every live TNC link. Returns the ids that were closed.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn disconnect_link(
+    state: tauri::State<'_, session::AppState>,
+) -> Result<Vec<String>, String> {
+    disconnect_link_impl(&state).await
+}
+
+pub async fn disconnect_link_impl(state: &session::AppState) -> Result<Vec<String>, String> {
+    // Deliberate teardown: the supervisor must not re-dial five seconds later.
+    state.set_autoconnect_suppressed(true).await;
+
+    let ids: Vec<String> = {
+        let core = state.core.lock().await;
+        core.connections
+            .iter()
+            .filter_map(|arc| arc.try_lock().ok().map(|c| c.info.id.clone()))
+            .collect()
+    };
+
+    let mut closed = Vec::new();
+    for id in ids {
+        // Each protocol's teardown does its own transport cleanup (KISS exit
+        // frame for a serial TNC, socket close for TCP); reuse those paths
+        // rather than re-implementing the order here.
+        let is_agw = connection_is_agw(state, &id).await;
+        let res = if is_agw {
+            agw_disconnect_server_impl(state, id.clone()).await
+        } else {
+            kiss_disconnect_impl(state, id.clone()).await
+        };
+        match res {
+            Ok(()) => closed.push(id),
+            Err(e) => log::warn!("disconnect_link: {id} not closed: {e}"),
+        }
+    }
+    Ok(closed)
+}
+
 // ── AGW Connect ──────────────────────────────────────────
 
 /// Connect to an AGWPE server and register our callsign.

@@ -390,6 +390,9 @@ async fn dispatch(ctx: &Ctx, cmd: &str, a: &Value) -> Result<Value, String> {
         "kiss_disconnect" => crate::commands::kiss_disconnect_impl(st, arg(a, "id")?)
             .await
             .map(|_| Value::Null),
+        "disconnect_link" => crate::commands::disconnect_link_impl(st)
+            .await
+            .map(|ids| serde_json::json!(ids)),
         "agw_connect" => crate::commands::agw_connect_impl(
             st,
             out.clone(),

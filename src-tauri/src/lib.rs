@@ -145,6 +145,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::kiss_connect,
             commands::kiss_disconnect,
+            commands::disconnect_link,
             commands::connect_serial,
             commands::list_serial_ports,
             commands::tnc_console_open,
