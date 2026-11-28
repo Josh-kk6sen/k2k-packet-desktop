@@ -172,12 +172,14 @@ pub(crate) async fn on_agw_connected(
                 let tab = (0..c.info.sessions.len()).find(|t| {
                     c.info.sessions[*t].state == session::Ax25ConnState::Disconnected
                         && !c
+                            .bbs
+
                             .server_sessions
                             .iter()
                             .flatten()
                             .any(|s| s.is_chat() && s.tab == *t)
                 });
-                let free = c.server_sessions.iter().position(|s| s.is_none());
+                let free = c.bbs.server_sessions.iter().position(|s| s.is_none());
                 let (Some(tab), Some(free)) = (tab, free) else {
                     log_line(&format!(
                         "Direct chat: connect from {} refused (all connections busy)",
@@ -199,7 +201,7 @@ pub(crate) async fn on_agw_connected(
                 sess.state = session::Ax25ConnState::Connected;
                 sess.loc = session::SessionLoc::Server(free);
                 sess.last_rx_time = Some(std::time::Instant::now());
-                c.server_sessions[free] = Some(sess);
+                c.bbs.server_sessions[free] = Some(sess);
                 log_line(&format!(
                     "Direct chat: {} connected to {} on C{} (AGWPE)",
                     remote,
@@ -224,14 +226,14 @@ pub(crate) async fn on_agw_connected(
         let mut c = client.lock().await;
         // Refresh the snapshot if settings changed since connect (e.g. the
         // board was enabled mid-session) — cfg/store follow current settings.
-        if !c.bbs_enabled {
+        if !c.bbs.enabled {
             log_line(&format!(
                 "Message board: listener for {} active (settings picked up mid-session)",
                 ct_base
             ));
             c.refresh_bbs_setup(app_handle);
         }
-        let busy = c.server_sessions.iter().flatten().count() >= crate::bbs_link::MAX_BBS_SESSIONS;
+        let busy = c.bbs.server_sessions.iter().flatten().count() >= crate::bbs_link::MAX_BBS_SESSIONS;
         if busy {
             // No capacity — tell Direwolf to drop the link
             log_line(&format!(
@@ -240,15 +242,15 @@ pub(crate) async fn on_agw_connected(
                 crate::bbs_link::MAX_BBS_SESSIONS
             ));
             let d =
-                agw::build_disconnect(0, &c.bbs_callsign, c.bbs_ssid, &remote_call, remote_ssid);
+                agw::build_disconnect(0, &c.bbs.callsign, c.bbs.ssid, &remote_call, remote_ssid);
             let _ = send_agw_frame(&mut c, &d).await;
             return;
         }
-        let free = c.server_sessions.iter().position(|s| s.is_none()).unwrap();
+        let free = c.bbs.server_sessions.iter().position(|s| s.is_none()).unwrap();
         log_line(&format!(
             "Message board: {} connected to board callsign ({} of {} users)",
             remote,
-            c.server_sessions.iter().flatten().count() + 1,
+            c.bbs.server_sessions.iter().flatten().count() + 1,
             crate::bbs_link::MAX_BBS_SESSIONS
         ));
         // Server-role session in the shared pool. AGW mode: Direwolf owns
@@ -261,21 +263,22 @@ pub(crate) async fn on_agw_connected(
         sess.bbs = Some(crate::bbs::BbsSession::new(&remote_call));
         sess.remote = remote_call.clone();
         sess.remote_ssid = remote_ssid;
-        sess.max_packet_size = c.max_packet_size;
+        sess.max_packet_size = c.ax25.max_packet_size;
         sess.state = session::Ax25ConnState::Connected;
         sess.loc = session::SessionLoc::Server(free);
         sess.last_rx_time = Some(std::time::Instant::now());
-        c.server_sessions[free] = Some(sess);
-        if let Some(store) = c.bbs_store.as_mut() {
+        c.bbs.server_sessions[free] = Some(sess);
+        if let Some(store) = c.bbs.store.as_mut() {
             store.record_heard(&remote_call);
         }
         let banner: Vec<String> = {
-            let session::TcpClient {
+            let session::TcpClient { bbs, .. } = &mut *c;
+            let session::BbsRuntime {
                 server_sessions,
-                bbs_store,
-                bbs_cfg,
+                store: bbs_store,
+                cfg: bbs_cfg,
                 ..
-            } = &mut *c;
+            } = bbs;
             // Degrade gracefully instead of panicking if the board store or the
             // fresh server session failed to initialize — never take down the
             // whole reader task over a missing engine.
@@ -297,7 +300,7 @@ pub(crate) async fn on_agw_connected(
         };
         // Pack the banner to the session's max packet size — one AGW 'D'
         // frame per packed chunk (Direwolf transmits each as one I-frame).
-        for packed in session::pack_bbs_lines(&banner, c.max_packet_size) {
+        for packed in session::pack_bbs_lines(&banner, c.ax25.max_packet_size) {
             agw_bbs_send_line(&mut c, free, &packed, app_handle).await;
         }
         return;
@@ -399,7 +402,7 @@ pub(crate) async fn on_agw_data(
                     .replace('\r', "\n");
                 let tab = {
                     let c = client.lock().await;
-                    c.server_sessions[i].as_ref().map(|s| s.tab)
+                    c.bbs.server_sessions[i].as_ref().map(|s| s.tab)
                 };
                 if let Some(tab) = tab {
                     let _ = app_handle.emit(
@@ -418,9 +421,9 @@ pub(crate) async fn on_agw_data(
     let bbs_i = {
         let c = client.lock().await;
         if !dest_is_board(
-            c.bbs_enabled,
-            &c.bbs_callsign,
-            c.bbs_ssid,
+            c.bbs.enabled,
+            &c.bbs.callsign,
+            c.bbs.ssid,
             frame.call_to.trim(),
         ) {
             None
@@ -432,12 +435,13 @@ pub(crate) async fn on_agw_data(
         let text = String::from_utf8_lossy(&frame.data).to_string();
         let (out_lines, hangup) = {
             let mut c = client.lock().await;
-            let session::TcpClient {
+            let session::TcpClient { bbs, .. } = &mut *c;
+            let session::BbsRuntime {
                 server_sessions,
-                bbs_store,
-                bbs_cfg,
+                store: bbs_store,
+                cfg: bbs_cfg,
                 ..
-            } = &mut *c;
+            } = bbs;
             let Some(s) = server_sessions.get_mut(i).and_then(|o| o.as_mut()) else {
                 return;
             };
@@ -451,19 +455,19 @@ pub(crate) async fn on_agw_data(
             // B(ye) — ask Direwolf to drop the link, then clear the session
             let mut c = client.lock().await;
             let (remote, remote_ssid) = {
-                let s = c.server_sessions[i].as_ref().unwrap();
+                let s = c.bbs.server_sessions[i].as_ref().unwrap();
                 (s.remote.clone(), s.remote_ssid)
             };
-            let d = agw::build_disconnect(0, &c.bbs_callsign, c.bbs_ssid, &remote, remote_ssid);
+            let d = agw::build_disconnect(0, &c.bbs.callsign, c.bbs.ssid, &remote, remote_ssid);
             let _ = send_agw_frame(&mut c, &d).await;
-            c.server_sessions[i] = None;
+            c.bbs.server_sessions[i] = None;
             return;
         }
         // Pack reply lines to the session's max packet size (KPC-3P style,
         // same as the KISS path — one AGW 'D' frame per packed chunk).
         for packed in {
             let c = client.lock().await;
-            let limit = c.server_sessions[i]
+            let limit = c.bbs.server_sessions[i]
                 .as_ref()
                 .map(|s| s.max_packet_size)
                 .unwrap_or(session::BBS_MAX_INFO);
@@ -526,7 +530,7 @@ pub(crate) async fn on_agw_disconnected(
     };
     if let Some(i) = bbs_i {
         let mut c = client.lock().await;
-        c.server_sessions[i] = None;
+        c.bbs.server_sessions[i] = None;
         return;
     }
 
@@ -538,8 +542,8 @@ pub(crate) async fn on_agw_disconnected(
         };
         if let Some(i) = chat_i {
             let mut c = client.lock().await;
-            let tab = c.server_sessions[i].as_ref().map(|s| s.tab);
-            c.server_sessions[i] = None;
+            let tab = c.bbs.server_sessions[i].as_ref().map(|s| s.tab);
+            c.bbs.server_sessions[i] = None;
             drop(c);
             if let Some(tab) = tab {
                 let _ = app_handle.emit(
@@ -862,14 +866,14 @@ pub(crate) fn agw_bbs_slot(
     call_from: &str,
     call_to: &str,
 ) -> Option<usize> {
-    if !c.bbs_enabled {
+    if !c.bbs.enabled {
         return None;
     }
     let (cf, cfs) = agw::parse_callsign_ssid(call_from.trim());
     let (ct, cts) = agw::parse_callsign_ssid(call_to.trim());
-    c.server_sessions.iter().position(|s| {
+    c.bbs.server_sessions.iter().position(|s| {
         s.as_ref().is_some_and(|x| {
-            let bbs_matches = |base: &str, ss: u8| base == c.bbs_callsign && ss == c.bbs_ssid;
+            let bbs_matches = |base: &str, ss: u8| base == c.bbs.callsign && ss == c.bbs.ssid;
             let remote_matches = |base: &str, ss: u8| base == x.remote && ss == x.remote_ssid;
             (bbs_matches(&cf, cfs) && remote_matches(&ct, cts))
                 || (bbs_matches(&ct, cts) && remote_matches(&cf, cfs))
@@ -903,7 +907,7 @@ pub(crate) fn agw_chat_slot(
 ) -> Option<usize> {
     let (cf, cfs) = agw::parse_callsign_ssid(call_from.trim());
     let (ct, cts) = agw::parse_callsign_ssid(call_to.trim());
-    c.server_sessions.iter().position(|s| {
+    c.bbs.server_sessions.iter().position(|s| {
         s.as_ref().is_some_and(|x| {
             if !x.is_chat() {
                 return false;
@@ -962,7 +966,7 @@ pub(crate) async fn agw_bbs_send_line(
     line: &str,
     app_handle: &crate::app::Out,
 ) {
-    let Some(s) = c.server_sessions.get(i).and_then(|o| o.as_ref()) else {
+    let Some(s) = c.bbs.server_sessions.get(i).and_then(|o| o.as_ref()) else {
         return;
     };
     let (remote, remote_ssid) = (s.remote.clone(), s.remote_ssid);
@@ -970,8 +974,8 @@ pub(crate) async fn agw_bbs_send_line(
     text.push_str("\r\n");
     let frame = agw::build_data(
         0,
-        &c.bbs_callsign,
-        c.bbs_ssid,
+        &c.bbs.callsign,
+        c.bbs.ssid,
         &remote,
         remote_ssid,
         text.as_bytes(),
@@ -979,7 +983,7 @@ pub(crate) async fn agw_bbs_send_line(
     if send_agw_frame(c, &frame).await.is_err() {
         return;
     }
-    let src_label = agw::fmt_display_call(&c.bbs_callsign, c.bbs_ssid);
+    let src_label = agw::fmt_display_call(&c.bbs.callsign, c.bbs.ssid);
     let dst_label = agw::fmt_display_call(&remote, remote_ssid);
     let radio_header = agw_radio_header(&src_label, &dst_label, "", "I", "F0(Text)", text.len());
     crate::session::emit_unproto_frame(
@@ -1060,11 +1064,13 @@ pub async fn agw_disconnect_impl(
     // finds no slot, which is harmless.
     if let session::SessionLoc::Server(i) = loc {
         let tab_no = c
+            .bbs
+
             .server_sessions
             .get(i)
             .and_then(|o| o.as_ref())
             .map(|s| s.tab);
-        c.server_sessions[i] = None;
+        c.bbs.server_sessions[i] = None;
         drop(c);
         if let Some(t) = tab_no {
             let _ = app_handle.emit(

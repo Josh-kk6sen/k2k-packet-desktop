@@ -117,7 +117,7 @@ impl AppCore {
         for tab in 0..MAX_TABS {
             c.timers.cancel_all_for(SessionLoc::Tab(tab));
         }
-        let nsessions = c.server_sessions.len();
+        let nsessions = c.bbs.server_sessions.len();
         for i in 0..nsessions {
             c.timers.cancel_all_for(SessionLoc::Server(i));
         }

@@ -517,6 +517,33 @@ impl tokio::io::AsyncWrite for ClientStream {
 }
 
 /// The main KISS TCP client struct — holds the connection, reader task, timers, and sessions.
+/// The AX.25 link-layer parameters this client runs with (from settings).
+/// Grouped so the client carries one field per concern instead of six loose
+/// timer values that every call site had to know about.
+#[derive(Clone, Copy)]
+pub struct Ax25Params {
+    pub t1_ms: u64,
+    pub t2_ms: u64,
+    pub t3_ms: u64,
+    pub ka_check_ms: u64,
+    pub n2_max: u8,
+    /// Max info bytes per outgoing message-board frame (settings, default 250).
+    pub max_packet_size: usize,
+}
+
+/// The message-board (PBBS) runtime: configuration plus the ONE server-session
+/// pool. Both KISS (kernel state machine) and AGW (link_external) board
+/// sessions live in this pool — there is no second pool.
+pub struct BbsRuntime {
+    pub enabled: bool,
+    pub callsign: String,
+    pub ssid: u8,
+    pub cfg: crate::bbs::BbsConfig,
+    pub store: Option<crate::bbs::BbsStore>,
+    /// Server-role session pool — capped at MAX_BBS_SESSIONS.
+    pub server_sessions: Vec<Option<Ax25Session>>,
+}
+
 pub struct TcpClient {
     pub info: ConnectionInfo,
     pub stream: Option<ClientStream>,
@@ -539,25 +566,10 @@ pub struct TcpClient {
     /// Handle for the periodic beacon timer task.
     /// Spawned after connect if beacon is enabled; aborted on disconnect.
     pub beacon_handle: Option<tokio::task::JoinHandle<()>>,
-    // ── AX.25 Link Layer Timer Values (from settings) ──
-    pub t1_ms: u64,
-    pub t2_ms: u64,
-    pub t3_ms: u64,
-    pub ka_check_ms: u64,
-    pub n2_max: u8,
-    /// Max info bytes per outgoing message-board frame (settings, default 250).
-    pub max_packet_size: usize,
-    // ── Message Board (PBBS) Runtime ──
-    pub bbs_enabled: bool,
-    pub bbs_callsign: String,
-    pub bbs_ssid: u8,
-    pub bbs_cfg: crate::bbs::BbsConfig,
-    pub bbs_store: Option<crate::bbs::BbsStore>,
-    /// Server-role session pool (message board) — cap MAX_BBS_SESSIONS.
-    /// The one and only pool: both KISS (kernel state machine) and AGW
-    /// (link_external) board sessions live here. (bbs_sessions removed in
-    /// B1 — the parallel pool is gone.)
-    pub server_sessions: Vec<Option<Ax25Session>>,
+    /// AX.25 link-layer parameters (from settings) — one field, not six.
+    pub ax25: Ax25Params,
+    /// Message-board (PBBS) runtime: config plus the one server-session pool.
+    pub bbs: BbsRuntime,
 }
 
 impl TcpClient {
@@ -578,7 +590,7 @@ impl TcpClient {
     pub fn session_ref(&self, loc: SessionLoc) -> Option<&Ax25Session> {
         match loc {
             SessionLoc::Tab(tab) => self.info.sessions.get(tab),
-            SessionLoc::Server(i) => self.server_sessions.get(i).and_then(|o| o.as_ref()),
+            SessionLoc::Server(i) => self.bbs.server_sessions.get(i).and_then(|o| o.as_ref()),
         }
     }
 
@@ -586,7 +598,7 @@ impl TcpClient {
     pub fn session_mut(&mut self, loc: SessionLoc) -> Option<&mut Ax25Session> {
         match loc {
             SessionLoc::Tab(tab) => self.info.sessions.get_mut(tab),
-            SessionLoc::Server(i) => self.server_sessions.get_mut(i).and_then(|o| o.as_mut()),
+            SessionLoc::Server(i) => self.bbs.server_sessions.get_mut(i).and_then(|o| o.as_mut()),
         }
     }
 
@@ -604,6 +616,7 @@ impl TcpClient {
         }
         // Idle client tab: an inbound chat listener may be bound to it.
         if let Some(i) = self
+            .bbs
             .server_sessions
             .iter()
             .position(|s| s.as_ref().is_some_and(|x| x.is_chat() && x.tab == tab))
@@ -664,20 +677,24 @@ impl TcpClient {
             ssid,
             protocol,
             beacon_handle: None,
-            t1_ms: timing.t1_ms,
-            t2_ms: timing.t2_ms,
-            t3_ms: timing.t3_ms,
-            ka_check_ms: timing.ka_check_ms,
-            n2_max: timing.n2_max,
-            max_packet_size: timing.max_packet_size,
-            bbs_enabled: bbs.enabled,
-            bbs_callsign: bbs.callsign,
-            bbs_ssid: bbs.ssid,
-            bbs_cfg: bbs.cfg,
-            bbs_store: bbs.store,
-            server_sessions: (0..crate::bbs_link::MAX_BBS_SESSIONS)
-                .map(|_| None)
-                .collect(),
+            ax25: Ax25Params {
+                t1_ms: timing.t1_ms,
+                t2_ms: timing.t2_ms,
+                t3_ms: timing.t3_ms,
+                ka_check_ms: timing.ka_check_ms,
+                n2_max: timing.n2_max,
+                max_packet_size: timing.max_packet_size,
+            },
+            bbs: BbsRuntime {
+                enabled: bbs.enabled,
+                callsign: bbs.callsign,
+                ssid: bbs.ssid,
+                cfg: bbs.cfg,
+                store: bbs.store,
+                server_sessions: (0..crate::bbs_link::MAX_BBS_SESSIONS)
+                    .map(|_| None)
+                    .collect(),
+            },
         }
     }
 }
@@ -732,11 +749,11 @@ impl TcpClient {
             .flatten()
             .unwrap_or_else(crate::settings::AppSettings::default);
         let setup = crate::bbs_link::BbsSetup::from_settings(&s, &out.data_dir());
-        self.bbs_enabled = setup.enabled;
-        self.bbs_callsign = setup.callsign;
-        self.bbs_ssid = setup.ssid;
-        self.bbs_cfg = setup.cfg;
-        self.bbs_store = setup.store;
+        self.bbs.enabled = setup.enabled;
+        self.bbs.callsign = setup.callsign;
+        self.bbs.ssid = setup.ssid;
+        self.bbs.cfg = setup.cfg;
+        self.bbs.store = setup.store;
     }
 }
 
@@ -892,7 +909,7 @@ pub fn spawn_t2_timer(
         // Read T2 from the client's configured value
         let t2_ms = {
             let c = client.lock().await;
-            c.t2_ms
+            c.ax25.t2_ms
         };
         tokio::time::sleep(std::time::Duration::from_millis(t2_ms)).await;
         let mut c = client.lock().await;
@@ -984,7 +1001,7 @@ pub(crate) fn ensure_recovery_timer(
     }
     let reserved = c.timers.schedule_in(
         crate::kernel::timers::TimerID::new(crate::kernel::timers::TimerKind::T1, loc),
-        std::time::Duration::from_millis(c.t1_ms),
+        std::time::Duration::from_millis(c.ax25.t1_ms),
     );
     if reserved {
         return;
@@ -1012,7 +1029,7 @@ pub fn spawn_keepalive(
         // Read timing values from the client
         let (ka_check_ms, t3_ms) = {
             let c = client.lock().await;
-            (c.ka_check_ms, c.t3_ms)
+            (c.ax25.ka_check_ms, c.ax25.t3_ms)
         };
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(ka_check_ms)).await;
@@ -1072,7 +1089,7 @@ pub fn spawn_recovery_timer(
     tokio::spawn(async move {
         let (t1_ms, n2_max) = {
             let c = client_arc.lock().await;
-            (c.t1_ms, c.n2_max)
+            (c.ax25.t1_ms, c.ax25.n2_max)
         };
         loop {
             // Kernel T1 delay for the current state; None means the session
@@ -1166,7 +1183,7 @@ pub fn spawn_recovery_timer(
                         // sessions are permanent and must NOT be freed.
                         if role == SessionRole::Server {
                             if let SessionLoc::Server(i) = loc {
-                                if let Some(s) = c.server_sessions.get_mut(i) {
+                                if let Some(s) = c.bbs.server_sessions.get_mut(i) {
                                     if let Some(h) =
                                         s.as_mut().and_then(|x| x.keepalive_handle.take())
                                     {
@@ -1177,7 +1194,7 @@ pub fn spawn_recovery_timer(
                                         h.abort();
                                     }
                                 }
-                                c.server_sessions[i] = None;
+                                c.bbs.server_sessions[i] = None;
                             }
                         }
                         if !invisible {
@@ -1522,7 +1539,7 @@ async fn handle_ax25_frame(
         if board_hit {
             let mut c = client_arc.lock().await;
             if let crate::bbs_link::BbsGate::Enabled(call, ssid) = &gate {
-                if !c.bbs_enabled || &c.bbs_callsign != call || c.bbs_ssid != *ssid {
+                if !c.bbs.enabled || &c.bbs.callsign != call || c.bbs.ssid != *ssid {
                     app_handle.log_line(&format!(
                         "Message board: listener for {} active (settings picked up mid-session)",
                         call
@@ -1618,7 +1635,7 @@ fn client_session_owns(sessions: &[Ax25Session], src: &str, src_ssid: u8) -> boo
 /// First C-tab with nothing on it — no live session and no chat listener
 /// already bound to it. This is the "next available connected-mode tab".
 fn free_chat_tab(c: &TcpClient) -> Option<usize> {
-    pick_free_chat_tab(&c.info.sessions, &c.server_sessions)
+    pick_free_chat_tab(&c.info.sessions, &c.bbs.server_sessions)
 }
 
 /// Pure tab picker (unit-testable without a live `TcpClient`).
@@ -1743,7 +1760,7 @@ async fn route_server_frame(
     // (or a timeout teardown) leaves a dead session holding a pool slot and a
     // C-tab. A session with no remote never carries traffic, so it is safe to
     // drop — the peer's next SABM creates a fresh one.
-    for slot in c.server_sessions.iter_mut() {
+    for slot in c.bbs.server_sessions.iter_mut() {
         let dead = slot
             .as_ref()
             .is_some_and(|s| s.state == Ax25ConnState::Disconnected && s.remote.is_empty());
@@ -1753,7 +1770,7 @@ async fn route_server_frame(
     }
 
     // Resolve the pool slot for this link (one session per connected user).
-    let slot = server_slot_for(&c.server_sessions, src, src_ssid, dest, dest_ssid);
+    let slot = server_slot_for(&c.bbs.server_sessions, src, src_ssid, dest, dest_ssid);
 
     if is_sabm {
         if let Some(i) = slot {
@@ -1794,7 +1811,7 @@ async fn route_server_frame(
         } else {
             None
         };
-        let pool_full = c.server_sessions.iter().all(|s| s.is_some());
+        let pool_full = c.bbs.server_sessions.iter().all(|s| s.is_some());
         let capped = pool_full || (kind == ServerKind::Chat && chat_tab.is_none());
 
         if capped {
@@ -1824,8 +1841,8 @@ async fn route_server_frame(
             let dm_frame = ax25::build_ax25_frame(
                 src,
                 src_ssid,
-                &c.bbs_callsign,
-                c.bbs_ssid,
+                &c.bbs.callsign,
+                c.bbs.ssid,
                 dm_control,
                 0xF0,
                 &[],
@@ -1840,7 +1857,7 @@ async fn route_server_frame(
         // Room — create the Server-role session in state 0; the kernel
         // accept (A4) sends UA, records heard, and queues either the board
         // banner + prompt or the chat tab's connected event.
-        let free = c.server_sessions.iter().position(|s| s.is_none()).unwrap();
+        let free = c.bbs.server_sessions.iter().position(|s| s.is_none()).unwrap();
         let digi_calls: Vec<String> = digis
             .iter()
             .map(|(d, s, _)| ax25::fmt_call(d, *s))
@@ -1854,7 +1871,7 @@ async fn route_server_frame(
         sess.remote_ssid = src_ssid;
         sess.digis = digi_calls.clone();
         sess.loc = SessionLoc::Server(free);
-        sess.max_packet_size = c.max_packet_size;
+        sess.max_packet_size = c.ax25.max_packet_size;
         sess.state = Ax25ConnState::Disconnected; // state 0 — A4 accepts the SABM
         sess.last_rx_time = Some(std::time::Instant::now());
         match kind {
@@ -1867,7 +1884,7 @@ async fn route_server_frame(
                 crate::commands::log_line(&format!(
                     "Message board: {} connected to board callsign ({} of {} users)",
                     src,
-                    c.server_sessions.iter().flatten().count() + 1,
+                    c.bbs.server_sessions.iter().flatten().count() + 1,
                     crate::bbs_link::MAX_BBS_SESSIONS
                 ));
             }
@@ -1887,7 +1904,7 @@ async fn route_server_frame(
             }
         }
         let loc = SessionLoc::Server(free);
-        c.server_sessions[free] = Some(sess);
+        c.bbs.server_sessions[free] = Some(sess);
         drop(c);
         run_state_machine(
             app_handle,
@@ -2135,12 +2152,13 @@ async fn feed_server_engine(
         return;
     };
     let (remote, remote_ssid, digis, ns, nr, out_lines, hangup) = {
-        let TcpClient {
+        let TcpClient { bbs, .. } = &mut *c;
+        let BbsRuntime {
             server_sessions,
-            bbs_store,
-            bbs_cfg,
+            store: bbs_store,
+            cfg: bbs_cfg,
             ..
-        } = &mut *c;
+        } = bbs;
         let Some(s) = server_sessions.get_mut(i).and_then(|o| o.as_mut()) else {
             return;
         };
@@ -2170,7 +2188,7 @@ async fn feed_server_engine(
         // ns is the session's send-sequence counter; advance it per farewell
         // frame as we transmit the burst.
         let mut next_ns = ns;
-        let max_pkt = c.server_sessions[i]
+        let max_pkt = c.bbs.server_sessions[i]
             .as_ref()
             .map(|s| s.max_packet_size)
             .unwrap_or(BBS_MAX_INFO);
@@ -2194,7 +2212,7 @@ async fn feed_server_engine(
         emit_tx_frame(app_handle.as_ref(), &disc);
         let _ = kiss::send_kiss(c, &disc).await;
         // Free the slot + abort timers (old teardown_bbs_session).
-        if let Some(s) = c.server_sessions.get_mut(i) {
+        if let Some(s) = c.bbs.server_sessions.get_mut(i) {
             if let Some(h) = s.as_mut().and_then(|x| x.keepalive_handle.take()) {
                 h.abort();
             }
@@ -2202,7 +2220,7 @@ async fn feed_server_engine(
                 h.abort();
             }
         }
-        c.server_sessions[i] = None;
+        c.bbs.server_sessions[i] = None;
         return;
     }
 
@@ -2211,9 +2229,10 @@ async fn feed_server_engine(
     // frame per ACK). run_engine_lines already appended the command-menu
     // prompt (at_command only), so this is just the transport.
     {
-        let TcpClient {
+        let TcpClient { bbs, .. } = &mut *c;
+        let BbsRuntime {
             server_sessions, ..
-        } = &mut *c;
+        } = bbs;
         let Some(s) = server_sessions.get_mut(i).and_then(|o| o.as_mut()) else {
             return;
         };
@@ -2462,7 +2481,7 @@ impl DeferredOps {
                         }
                         // Server sessions: the handle lives on the session.
                         SessionLoc::Server(i) => {
-                            if let Some(s) = c.server_sessions.get_mut(i).and_then(|o| o.as_mut()) {
+                            if let Some(s) = c.bbs.server_sessions.get_mut(i).and_then(|o| o.as_mut()) {
                                 s.keepalive_handle = Some(handle);
                             }
                         }
@@ -2476,6 +2495,7 @@ impl DeferredOps {
                     }
                     SessionLoc::Server(i) => {
                         if let Some(h) = c
+                            .bbs
                             .server_sessions
                             .get_mut(i)
                             .and_then(|o| o.as_mut())
@@ -2508,7 +2528,7 @@ impl DeferredOps {
                 }
                 Effect::FreeServerSlot(loc) => {
                     if let SessionLoc::Server(i) = loc {
-                        if let Some(slot) = c.server_sessions.get_mut(i) {
+                        if let Some(slot) = c.bbs.server_sessions.get_mut(i) {
                             if let Some(s) = slot.as_mut() {
                                 for h in [
                                     s.keepalive_handle.take(),
@@ -3486,12 +3506,13 @@ async fn run_state_machine(
         };
         // Disjoint-field destructure — the borrow checker won't split the
         // MutexGuard deref for session + store together (bbs_link pattern).
-        let TcpClient {
+        let TcpClient { bbs, .. } = &mut *c;
+        let BbsRuntime {
             server_sessions,
-            bbs_store,
-            bbs_cfg,
+            store: bbs_store,
+            cfg: bbs_cfg,
             ..
-        } = &mut *c;
+        } = bbs;
         let Some(session) = server_sessions.get_mut(i).and_then(|o| o.as_mut()) else {
             return;
         };
@@ -4331,12 +4352,12 @@ mod tests {
             &out,
             KissTiming::default(),
         );
-        c.bbs_enabled = true;
-        c.bbs_callsign = "KK6SEN".to_string();
-        c.bbs_ssid = 1;
+        c.bbs.enabled = true;
+        c.bbs.callsign = "KK6SEN".to_string();
+        c.bbs.ssid = 1;
         c.info.connected = true; // recovery_delay_ms requires connected
-        c.n2_max = 3; // small so the DM branch is reached quickly
-        c.t1_ms = 5; // tiny so the T1 sleep returns fast
+        c.ax25.n2_max = 3; // small so the DM branch is reached quickly
+        c.ax25.t1_ms = 5; // tiny so the T1 sleep returns fast
 
         // A stale board user already in TimerRecovery with n2count == n2_max:
         // the next recovery pass must DM AND free the slot.
@@ -4345,8 +4366,8 @@ mod tests {
         s.remote = "N6ZOO".to_string();
         s.remote_ssid = 0;
         s.state = Ax25ConnState::TimerRecovery;
-        s.n2count = c.n2_max;
-        c.server_sessions[0] = Some(s);
+        s.n2count = c.ax25.n2_max;
+        c.bbs.server_sessions[0] = Some(s);
         let client_arc = std::sync::Arc::new(tokio::sync::Mutex::new(c));
 
         // Run the recovery timer until it exits (DM + free). sleep(t1=5ms)
@@ -4360,11 +4381,11 @@ mod tests {
 
         let g = client_arc.lock().await;
         assert!(
-            g.server_sessions[0].is_none(),
+            g.bbs.server_sessions[0].is_none(),
             "recovery DM frees the server slot"
         );
         assert_eq!(
-            g.server_sessions.iter().flatten().count(),
+            g.bbs.server_sessions.iter().flatten().count(),
             0,
             "slot returned to pool"
         );

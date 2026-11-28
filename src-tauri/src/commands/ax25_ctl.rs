@@ -155,8 +155,8 @@ pub async fn ax25_send_iframe_impl(
     }
 
     // Read T1/N2 for the retry countdown emit below
-    let t1_ms = c.t1_ms;
-    let n2_max = c.n2_max;
+    let t1_ms = c.ax25.t1_ms;
+    let n2_max = c.ax25.n2_max;
 
     // Spawn kernel T1 recovery timer if none is running (single task
     // per session; polls with RR enquiry on the kernel T1 schedule,
@@ -614,7 +614,7 @@ pub(crate) fn spawn_connect_retry(
         // Read T1 and N2 from the client's configured values
         let (t1_ms, n2_max) = {
             let c = client_arc.lock().await;
-            (c.t1_ms, c.n2_max)
+            (c.ax25.t1_ms, c.ax25.n2_max)
         };
         // DISC option C: fire exactly ONE best-effort backup (2 total), then
         // give up locally right after. SABM keeps the full N2 cycle.

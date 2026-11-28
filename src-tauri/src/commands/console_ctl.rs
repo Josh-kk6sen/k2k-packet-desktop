@@ -186,6 +186,8 @@ pub async fn pbbs_users_impl(state: &session::AppState) -> Result<PbbsUsers, Str
             // completes — neither is a board user, and counting them made the
             // badge read "PBBS 1/4" with nobody on the board.
             users += c
+                .bbs
+
                 .server_sessions
                 .iter()
                 .flatten()
