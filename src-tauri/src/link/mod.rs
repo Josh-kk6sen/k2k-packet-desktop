@@ -8,13 +8,19 @@
 // engine drives send_frame/drain; the transports own the socket bytes. Kernel
 // unit tests run against a Fake link, proving behaviour is protocol-agnostic.
 //
-// NOTE: this is scaffolding for the blueprint. In Phase 1 the existing
-// kiss.rs / agw.rs still do the real I/O inside commands.rs; wiring them onto
-// this trait (and a Fake impl) is a later phase. The trait is defined here now
-// so the seam exists and the boundary is explicit.
+// Where each transport stands:
+//   * KISS  — KissLink is the production adapter. TcpClient.link holds it for
+//             every KISS connection, and outbound frames are framed through it.
+//   * AGW   — AgwLink is a simulation (it captures TX in memory instead of
+//             writing a socket), used by the protocol-agnostic tests to prove
+//             both transports deliver the same frame. Production AGW framing
+//             still lives in crate::agw and commands/agw_ctl.rs. It is compiled
+//             only for tests so it never ships as dead code.
+//   * serial — link/serial.rs is the production serial transport.
 
 use std::error::Error;
 
+#[cfg(test)]
 pub mod agw;
 pub mod console;
 #[cfg(test)]

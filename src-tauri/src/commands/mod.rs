@@ -43,7 +43,7 @@ pub use agw_ctl::*;
 pub use ax25_ctl::*;
 pub use console_ctl::*;
 pub use link_ctl::*;
-pub use runtime::*;
+pub(crate) use runtime::*;
 
 // ── Shared helpers ─────────────────────────────────────────
 /// Hard cap on a single KISS / AGW frame we are willing to buffer from the
@@ -694,6 +694,7 @@ pub async fn pbbs_admin_reset(
 // names in web.rs. Both lists are hand-written (Tauri needs literal idents),
 // so this table is the reference they are tested against: a command added to
 // one transport and not the other fails the test at the bottom of this file.
+#[cfg_attr(not(test), allow(dead_code))]
 pub const COMMAND_SURFACE: &[&str] = &[
     // commands/ — link, sessions, consoles
     "commands::kiss_connect",

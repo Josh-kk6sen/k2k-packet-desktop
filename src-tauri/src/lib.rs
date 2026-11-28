@@ -12,10 +12,9 @@ mod kernel;
 mod kiss;
 #[cfg(test)]
 mod live_test;
-// link/ holds the transport seam. The KISS adapter (KissLink) is wired into
-// commands.rs today; the AGW adapter (AgwLink) and the KISS inbound-decode
-// helpers (feed/captured_tx/with_tx_sink) are used only by unit tests so far
-// and are wired onto the seam in a later phase — hence the local allow.
+// link/ holds the transport seam. KissLink and the serial transport are wired
+// into production; AgwLink is a test-only simulation (compiled under
+// #[cfg(test)]) and the inbound-decode helpers are exercised by unit tests.
 #[allow(dead_code)]
 mod link;
 mod settings;
