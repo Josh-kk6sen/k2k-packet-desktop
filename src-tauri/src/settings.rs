@@ -389,9 +389,57 @@ fn sanitize_message_board(s: &mut AppSettings) {
     s.message_board_public_aliases = s.message_board_public_aliases.trim().to_uppercase();
 }
 
+/// Process-wide settings cache.
+///
+/// settings.json is read by 13 call sites, several of them hot (the beacon
+/// poll, every send path, connection snapshots). Each read was a full file
+/// open + parse. The cache keeps the last parsed value and the file's
+/// (mtime, len) stamp: a write through this module clears it, and a hand edit
+/// on disk changes the stamp, so the next read reloads. A failed stat (file
+/// missing) falls through to the disk path and returns defaults.
+type SettingsStamp = (Option<std::time::SystemTime>, u64);
+
+fn settings_cache() -> &'static std::sync::Mutex<Option<(Option<SettingsStamp>, AppSettings)>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<Option<(Option<SettingsStamp>, AppSettings)>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// Drop the cached settings. Called after every write so the next read sees
+/// what we just saved.
+fn invalidate_settings_cache() {
+    if let Ok(mut c) = settings_cache().lock() {
+        *c = None;
+    }
+}
+
+/// Load settings with the cache in front of the disk. Returns None when the
+/// file is absent or unreadable — callers decide the fallback.
+pub fn load_settings_cached() -> Option<AppSettings> {
+    let path = crate::storage::app_data_path_static("settings.json");
+    let stamp = std::fs::metadata(&path)
+        .ok()
+        .map(|m| (m.modified().ok(), m.len()));
+    if let Ok(c) = settings_cache().lock() {
+        if let Some((cached_stamp, settings)) = c.as_ref() {
+            if cached_stamp == &stamp {
+                return Some(settings.clone());
+            }
+        }
+    }
+    let loaded = load_settings_from_path(&path).ok().flatten();
+    if let Some(s) = &loaded {
+        if let Ok(mut c) = settings_cache().lock() {
+            *c = Some((stamp, s.clone()));
+        }
+    }
+    loaded
+}
+
 /// Load settings from disk, falling back to defaults on missing file or parse error.
 pub fn load_settings_or_default() -> AppSettings {
-    load_settings_from_disk().ok().flatten().unwrap_or_default()
+    load_settings_cached().unwrap_or_default()
 }
 
 /// True when the beacon is enabled AND has both text and a destination set.
@@ -448,7 +496,10 @@ fn save_settings_to_path(path: &std::path::Path, settings: &AppSettings) -> Resu
         let bak = PathBuf::from(format!("{}.bak", path.display()));
         let _ = std::fs::copy(path, &bak);
     }
-    crate::storage::write_json_file(&path.to_path_buf(), settings, "settings")
+    let written = crate::storage::write_json_file(&path.to_path_buf(), settings, "settings");
+    // The file just changed: drop the cached copy so the next read sees it.
+    invalidate_settings_cache();
+    written
 }
 
 /// Saved window geometry is only ever a HINT. A bad save (0x0 written while
