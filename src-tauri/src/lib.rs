@@ -144,7 +144,6 @@ pub fn run() {
         .manage(session::AppState::new())
         .invoke_handler(tauri::generate_handler![
             commands::kiss_connect,
-            commands::kiss_disconnect,
             commands::disconnect_link,
             commands::connect_serial,
             commands::list_serial_ports,
@@ -157,7 +156,6 @@ pub fn run() {
             commands::ax25_disconnect,
             commands::ax25_send_ui,
             commands::agw_connect,
-            commands::agw_disconnect_server,
             commands::append_log,
             commands::open_log_dir,
             commands::pbbs_admin_open,

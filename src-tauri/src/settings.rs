@@ -216,7 +216,7 @@ fn parse_settings_file(path: &std::path::Path) -> Result<Option<AppSettings>, St
     // to offsets (px 14 → offset −2) before clamping.
     let a = settings.app_font_size;
     settings.app_font_size = if a <= 5 { 18 } else { a.clamp(10, 25) };
-    let base = (settings.app_font_size as i32); // anchor legacy px → offset
+    let base = settings.app_font_size as i32; // anchor legacy px → offset
     settings.conn_font_size = if settings.conn_font_size > 5 {
         settings.conn_font_size - base
     } else {

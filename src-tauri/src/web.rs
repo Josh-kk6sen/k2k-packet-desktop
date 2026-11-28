@@ -387,12 +387,9 @@ async fn dispatch(ctx: &Ctx, cmd: &str, a: &Value) -> Result<Value, String> {
         )
         .await
         .map(|_| Value::Null),
-        "kiss_disconnect" => crate::commands::kiss_disconnect_impl(st, out.clone(), arg(a, "id")?)
-            .await
-            .map(|_| Value::Null),
         "disconnect_link" => crate::commands::disconnect_link_impl(st, out.clone())
             .await
-            .map(|ids| serde_json::json!(ids)),
+            .map(|r| serde_json::to_value(r).unwrap_or(Value::Null)),
         "agw_connect" => crate::commands::agw_connect_impl(
             st,
             out.clone(),
@@ -405,11 +402,6 @@ async fn dispatch(ctx: &Ctx, cmd: &str, a: &Value) -> Result<Value, String> {
         )
         .await
         .map(|_| Value::Null),
-        "agw_disconnect_server" => {
-            crate::commands::agw_disconnect_server_impl(st, out.clone(), arg(a, "id")?)
-                .await
-                .map(|_| Value::Null)
-        }
         "connect_to_server" => crate::commands::connect_to_server_impl(
             st,
             out.clone(),

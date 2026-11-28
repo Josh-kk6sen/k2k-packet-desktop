@@ -12,6 +12,27 @@ use tokio::sync::Mutex;
 
 use crate::kernel::session::TcpClient;
 
+/// Connections that put a serial TNC INTO KISS mode on connect. Disconnect may
+/// only send the KISS exit sequence for a session that did this — writing exit
+/// bytes into a session that never entered KISS just puts junk on the user's
+/// terminal. Kept here, next to the connection list, so the one teardown choke
+/// point (`abort_client_tasks`) can always clear it: a link that dies on its own
+/// (reader failure, supervisor re-dial) never runs the operator's disconnect
+/// path, and the entry used to leak forever.
+pub(crate) fn kiss_entered() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    SET.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+/// Forget that this connection entered KISS. Called from the teardown choke
+/// point, so the set cannot outlive the connection it describes.
+pub(crate) fn forget_kiss_entered(id: &str) {
+    if let Ok(mut set) = kiss_entered().lock() {
+        set.remove(id);
+    }
+}
+
 /// The application core: everything the command layer needs hangs off this one
 /// owned structure. All accesses go through `AppState::core()` (a single lock),
 /// so there is exactly one mutex protecting app state rather than many.
@@ -72,6 +93,11 @@ impl AppCore {
     /// keep-alives, per-session retry timers) and mark it disconnected. Used
     /// before removing a connection from the list.
     fn abort_client_tasks(c: &mut TcpClient) {
+        // The connection is going away, so its KISS-entry record must too. This
+        // is the one function every teardown path runs through (operator
+        // disconnect, stale-link reap, host-wide remove), so a link that dies on
+        // its own no longer leaves an entry behind forever.
+        forget_kiss_entered(&c.info.id);
         c.info.connected = false;
         if let Some(h) = c.reader_handle.take() {
             h.abort();
@@ -189,5 +215,71 @@ impl AppState {
 impl std::fmt::Debug for AppState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("AppState")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kernel::session::{ClientStream, KissTiming, Protocol, TcpClient};
+
+    /// A link that dies on its own (reader failure, supervisor re-dial) is
+    /// removed straight from the connection list — it never runs the operator's
+    /// disconnect path. The KISS-entry record must be cleared anyway, or the set
+    /// grows by one entry per failed link for the life of the process.
+    #[tokio::test]
+    async fn removing_a_connection_forgets_its_kiss_entry() {
+        let out: Arc<dyn crate::kernel::output::KernelOutput> =
+            Arc::new(crate::kernel::output::NullOutput);
+
+        // Real loopback TCP pair for the required write half (no RF).
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (a, b) = tokio::join!(tokio::net::TcpStream::connect(addr), async {
+            let (s, _) = listener.accept().await.unwrap();
+            s
+        },);
+        let (_read, write) = a.unwrap().into_split();
+        let _keep_connected = b;
+
+        let id = "c-test-kiss-entry".to_string();
+        let client = TcpClient::new(
+            id.clone(),
+            "serial".into(),
+            "/dev/ttyUSB0".into(),
+            0,
+            Protocol::SERIAL,
+            ClientStream::Tcp(write),
+            "KK6SEN".into(),
+            0,
+            &out,
+            KissTiming::default(),
+        );
+
+        // The session put the TNC into KISS on connect.
+        kiss_entered().lock().unwrap().insert(id.clone());
+        assert!(kiss_entered().lock().unwrap().contains(&id));
+
+        let mut core = AppCore::new();
+        core.connections
+            .push(Arc::new(tokio::sync::Mutex::new(client)));
+
+        assert!(core.remove_connection_by_id(&id).await);
+        assert!(
+            !kiss_entered().lock().unwrap().contains(&id),
+            "teardown must clear the KISS-entry record"
+        );
+    }
+
+    /// An operator disconnect sends the KISS exit frame and then removes the
+    /// connection; the second removal must be a no-op, not a panic or a stuck
+    /// entry.
+    #[tokio::test]
+    async fn forgetting_twice_is_harmless() {
+        let id = "c-double-forget";
+        kiss_entered().lock().unwrap().insert(id.to_string());
+        forget_kiss_entered(id);
+        forget_kiss_entered(id);
+        assert!(!kiss_entered().lock().unwrap().contains(id));
     }
 }

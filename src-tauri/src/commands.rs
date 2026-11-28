@@ -15,6 +15,7 @@ use crate::app::comm::{
     format_radio_header, parse_verbose_frame_type, parse_verbose_pid, parse_verbose_via,
     session_send_state, split_after_verbose_header, store_pending_iframe, strip_agw_line_prefix,
 };
+use crate::app::state::kiss_entered;
 use crate::ax25;
 use crate::kernel::output::KernelOutput;
 use crate::kiss;
@@ -684,16 +685,6 @@ async fn finish_connect(
 
 /// Connection ids whose session actually put the TNC into KISS.
 ///
-/// Disconnect must decide from what this connection did, not from the current
-/// value of the setting: the user can toggle "put TNC in KISS on connect" while
-/// connected, and a session that never entered KISS must not have exit bytes
-/// written into its terminal session.
-fn kiss_entered() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
-    static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-        std::sync::OnceLock::new();
-    SET.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
-}
-
 /// Connect to a hardware TNC on a serial port and speak KISS to it.
 ///
 /// `enter_kiss` runs the TNC setup script first (the padded `KISS_EXIT` frame,
@@ -1355,14 +1346,6 @@ pub async fn ax25_send_ui_impl(
 /// Aborts the reader task, all keep-alive timers, and the ID beacon.
 /// Removes the connection from global AppState.
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn kiss_disconnect(
-    id: String,
-    state: tauri::State<'_, session::AppState>,
-    app_handle: tauri::AppHandle,
-) -> Result<(), String> {
-    kiss_disconnect_impl(&state, crate::app::Out::tauri(app_handle), id).await
-}
-
 pub async fn kiss_disconnect_impl(
     state: &session::AppState,
     app_handle: crate::app::Out,
@@ -1460,19 +1443,31 @@ pub async fn kiss_disconnect_impl(
 //
 // So an operator's Disconnect does not name an id. It asks the backend to take
 // down whatever link is up, which is what the single-link UI means by the word.
-/// Tear down every live TNC link. Returns the ids that were closed.
+/// What an operator disconnect actually did. Returned to the front-end so it can
+/// report the truth in one round trip instead of closing the link and then
+/// asking the backend again what is still up.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DisconnectReport {
+    /// Ids of links that were up and are now closed.
+    pub closed: Vec<String>,
+    /// Links still up after teardown. Empty means the link is really down; a
+    /// non-empty list means a teardown failed and the UI must not claim success.
+    pub still_up: Vec<String>,
+}
+
+/// Tear down every live TNC link and report what actually happened.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn disconnect_link(
     state: tauri::State<'_, session::AppState>,
     app_handle: tauri::AppHandle,
-) -> Result<Vec<String>, String> {
+) -> Result<DisconnectReport, String> {
     disconnect_link_impl(&state, crate::app::Out::tauri(app_handle)).await
 }
 
 pub async fn disconnect_link_impl(
     state: &session::AppState,
     app_handle: crate::app::Out,
-) -> Result<Vec<String>, String> {
+) -> Result<DisconnectReport, String> {
     // Deliberate teardown: the supervisor must not re-dial five seconds later.
     state.set_autoconnect_suppressed(true).await;
 
@@ -1500,7 +1495,22 @@ pub async fn disconnect_link_impl(
             Err(e) => log::warn!("disconnect_link: {id} not closed: {e}"),
         }
     }
-    Ok(closed)
+
+    // Verify here, where the authority lives: a teardown that reported success
+    // but left the link up must not be reported as a clean disconnect. The
+    // caller gets the honest answer instead of having to ask again.
+    let still_up: Vec<String> = {
+        let core = state.core.lock().await;
+        core.connections
+            .iter()
+            .filter_map(|arc| match arc.try_lock() {
+                Ok(c) if c.info.connected => Some(c.info.id.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    Ok(DisconnectReport { closed, still_up })
 }
 
 // ── AGW Connect ──────────────────────────────────────────
@@ -2875,14 +2885,6 @@ pub async fn agw_send_ui_impl(
 
 /// Disconnect from the AGWPE server.
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn agw_disconnect_server(
-    id: String,
-    state: tauri::State<'_, session::AppState>,
-    app_handle: tauri::AppHandle,
-) -> Result<(), String> {
-    agw_disconnect_server_impl(&state, crate::app::Out::tauri(app_handle), id).await
-}
-
 pub async fn agw_disconnect_server_impl(
     state: &session::AppState,
     app_handle: crate::app::Out,

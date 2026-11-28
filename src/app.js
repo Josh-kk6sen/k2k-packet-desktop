@@ -266,19 +266,26 @@ async function disconnectTnc() {
   // "Connection not found" — the old code swallowed that and showed
   // "Disconnected" while the service kept the TNC link open.
   let closeErr = null;
+  let report = null;
   try {
-    await invoke("disconnect_link");
+    report = await invoke("disconnect_link");
   } catch (e) {
     closeErr = String(e && e.message ? e.message : e);
   }
-  // Confirm against the backend instead of trusting the click. If a link is
-  // still up, say so and leave the button on Disconnect — a UI that claims to
-  // be disconnected while the TNC is still keyed is worse than an error.
+  // The backend verifies the teardown itself and hands back what is still up,
+  // so one round trip answers "did it actually go down". Only read the state
+  // again when the call failed or returned nothing usable (a transport error,
+  // or a backend that predates the report) — that second read is the fallback,
+  // not the primary check.
   let stillUp = false;
-  try {
-    const st = await backendState();
-    stillUp = !!(st && st.connections && st.connections.some((c) => c.connected));
-  } catch (e) {}
+  if (report && Array.isArray(report.still_up)) {
+    stillUp = report.still_up.length > 0;
+  } else {
+    try {
+      const st = await backendState();
+      stillUp = !!(st && st.connections && st.connections.some((c) => c.connected));
+    } catch (e) {}
+  }
   if (stillUp) {
     tabMsg(activeTab, "sys",
       "Disconnect FAILED — the service still holds the TNC link" +
