@@ -687,3 +687,111 @@ pub async fn pbbs_admin_reset(
 ) -> Result<PbbsAdminView, String> {
     pbbs_admin_reset_impl(&state, crate::app::Out::tauri(app_handle)).await
 }
+
+// ── The command surface ────────────────────────────────────
+// One table, two transports. The desktop window registers these through
+// Tauri's generate_handler! in lib.rs; the headless server dispatches the same
+// names in web.rs. Both lists are hand-written (Tauri needs literal idents),
+// so this table is the reference they are tested against: a command added to
+// one transport and not the other fails the test at the bottom of this file.
+pub const COMMAND_SURFACE: &[&str] = &[
+    // commands/ — link, sessions, consoles
+    "commands::kiss_connect",
+    "commands::disconnect_link",
+    "commands::connect_serial",
+    "commands::list_serial_ports",
+    "commands::tnc_console_open",
+    "commands::tnc_console_send",
+    "commands::tnc_console_close",
+    "commands::tnc_console_status",
+    "commands::ax25_connect",
+    "commands::ax25_send_iframe",
+    "commands::ax25_disconnect",
+    "commands::ax25_send_ui",
+    "commands::agw_connect",
+    "commands::agw_disconnect",
+    "commands::agw_send_data",
+    "commands::agw_send_ui",
+    "commands::agw_ax25_connect",
+    "commands::append_log",
+    "commands::open_log_dir",
+    "commands::pbbs_admin_open",
+    "commands::pbbs_admin_send",
+    "commands::pbbs_admin_reset",
+    "commands::pbbs_users",
+    "commands::connect_to_server",
+    "commands::connection_snapshot",
+    "commands::connect_session",
+    "commands::send_connected_data",
+    "commands::send_ui_frame",
+    // settings.rs and history.rs expose their own commands
+    "settings::save_settings",
+    "settings::load_settings",
+    "settings::reset_settings",
+    "settings::save_window_state",
+    "history::save_history",
+    "history::load_history",
+    "history::clear_history",
+    "history::remove_history",
+];
+
+#[cfg(test)]
+mod surface_tests {
+    use super::COMMAND_SURFACE;
+    use std::collections::BTreeSet;
+
+    fn bare(name: &str) -> &str {
+        name.rsplit("::").next().unwrap_or(name)
+    }
+
+    /// Every command registered with Tauri must also be dispatched by the
+    /// headless server, and vice versa. Drift between the two tables is the
+    /// bug class this test exists for.
+    #[test]
+    fn both_transports_dispatch_the_same_commands() {
+        let registry: BTreeSet<&str> = COMMAND_SURFACE.iter().map(|c| bare(c)).collect();
+
+        let lib = include_str!("../lib.rs");
+        let block = lib
+            .split("generate_handler![")
+            .nth(1)
+            .and_then(|s| s.split(']').next())
+            .expect("generate_handler! block in lib.rs");
+        let tauri: BTreeSet<&str> = block
+            .split(',')
+            .map(|s| s.trim())
+            .filter(|s| s.contains("::"))
+            .map(|s| s.rsplit("::").next().unwrap())
+            .collect();
+
+        let web_src = include_str!("../web.rs");
+        let mut web: BTreeSet<&str> = BTreeSet::new();
+        for line in web_src.lines() {
+            let l = line.trim();
+            if let Some(rest) = l.strip_prefix('"') {
+                if let Some(name) = rest.split('"').next() {
+                    if rest.contains("=>")
+                        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    {
+                        web.insert(name);
+                    }
+                }
+            }
+        }
+        // Static-asset arms are not commands.
+        for asset in [
+            "css", "gif", "html", "ico", "jpeg", "jpg", "js", "json", "mjs", "png", "svg", "ttf",
+            "web_info", "woff", "woff2",
+        ] {
+            web.remove(asset);
+        }
+
+        let missing_in_tauri: Vec<&&str> = registry.difference(&tauri).collect();
+        let missing_in_web: Vec<&&str> = registry.difference(&web).collect();
+        let extra_in_web: Vec<&&str> = web.difference(&registry).collect();
+        assert!(
+            missing_in_tauri.is_empty() && missing_in_web.is_empty() && extra_in_web.is_empty(),
+            "command surface drifted:\n  not registered with Tauri: {missing_in_tauri:?}\n  not dispatched by web.rs: {missing_in_web:?}\n  dispatched by web.rs but not in the table: {extra_in_web:?}"
+        );
+    }
+}
