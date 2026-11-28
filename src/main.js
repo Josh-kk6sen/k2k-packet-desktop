@@ -11,8 +11,8 @@
 // opaque shipped bundle (public/assets/index-DkQAlvay.js) is no longer
 // loaded — it exists only in git history from before the Framework 3 port.
 //
-// CSS NOTE: the LIVE stylesheet is the inline <style> block inside index.html
-// — it is the only stylesheet; there is no separate src/styles file.
+// CSS NOTE: the live stylesheet is src/styles/main.css, linked from
+// index.html. There is no inline <style> block any more.
 
 // Transport first: it installs the browser IPC shim the legacy modules use.
 import "./transport";

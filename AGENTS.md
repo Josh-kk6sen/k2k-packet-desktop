@@ -17,6 +17,7 @@ machine, and also runs headless (`--web`) as a browser-served app.
 |---|---|
 | `index.html` | Single page; all UI markup, settings dialog, theme `<option>`s |
 | `src/*.js` | Frontend modules (`app.js`, `protocol.js`, `pbbs.js`, `transport.js`, …) |
+| `src/app/` | The app runtime split by concern: `core.js` (DOM handles + shared `state`), `render.js`, `unproto.js`, `backend.js`, `settings.js`, `connection.js`, `events.js`. `src/app.js` is the entry (command line, misc wiring, init) and imports the rest. |
 | `src/styles/main.css` | All CSS, including `[data-theme="…"]` blocks |
 | `src-tauri/src/kernel/` | AX.25 state machine, frame encode/decode, NET/ROM decode |
 | `src-tauri/src/app/` | Application core, `Out` sink, monitor formatting |

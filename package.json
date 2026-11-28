@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "host": "vite",
-    "test:frontend": "node tests/frontend/smoke_test.mjs",
+    "test:frontend": "node tests/frontend/smoke_test.mjs && node tests/frontend/app_modules.mjs",
     "tauri": "tauri"
   },
   "devDependencies": {

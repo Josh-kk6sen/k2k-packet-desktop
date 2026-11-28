@@ -58,6 +58,10 @@ w.__TAURI_INTERNALS__ = {
 };
 w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
 w.addEventListener("error", (e) => errors.push("window.onerror: " + (e.message || String(e.error))));
+// Async module failures do NOT reach window.onerror — a rejected promise in a
+// module's top-level async call would otherwise load "clean" and fail silently.
+// (This is how a missing DEFAULT_SETTINGS import hid after the app/ split.)
+process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e && (e.stack || e.message) || e)));
 
 const nodeSetTimeout = global.setTimeout;
 const nodeClearTimeout = global.clearTimeout;
