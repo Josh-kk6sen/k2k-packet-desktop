@@ -113,7 +113,25 @@ if (!badge.classList.contains("hidden")) failures.push("badge not hidden when to
 state.settings.showEndpointBadge = true;
 state.conn = null;
 
-// ── 9. raw-KISS display mode hides the normal panes ──
+// ── 9. a replayed event keeps its own timestamp ──
+// The backend stamps each event frame with the wall-clock time it was emitted.
+// A page reload replays that buffer, so the transcript must use the stamp, not
+// the reload time — otherwise the whole session looks like it just happened.
+state.tabs[0].msgs.length = 0;
+render.tabMsg(0, "sys", "replayed line", "04:02:50");
+const stamped = state.tabs[0].msgs[state.tabs[0].msgs.length - 1];
+if (stamped.ts !== "04:02") failures.push(`tabMsg ignored the event stamp: ${stamped.ts}`);
+render.tabMsg(0, "sys", "local line");
+const local = state.tabs[0].msgs[state.tabs[0].msgs.length - 1];
+if (!/^\d{2}:\d{2}$/.test(local.ts)) failures.push(`local tabMsg stamp = ${local.ts}`);
+
+// ingestUnproto must honour the stamp it is handed, and keep the raw-KISS
+// entry in step with it.
+state.unprotoFrames.length = 0;
+unproto.ingestUnproto("KK6SEN", "N0CALL", "hello", "04:02:50", "UI-", "", "", false);
+if (state.unprotoFrames[0].ts !== "04:02:50") failures.push(`ingestUnproto stamp = ${state.unprotoFrames[0].ts}`);
+
+// ── 10. raw-KISS display mode hides the normal panes ──
 state.settings.rawKissDisplay = true;
 render.renderTab(0);
 if (document.getElementById("compose").style.display !== "none") failures.push("raw KISS did not hide compose");

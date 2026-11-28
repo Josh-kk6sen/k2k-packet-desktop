@@ -1,7 +1,7 @@
 // K2K Packet Desktop — rendering: status dot, session tabs, connect button,
 // endpoint badge. Pure DOM work driven by the shared state object.
 
-import { $, connectBtn, esc, leftMsgs, modeTabs, state } from "./core.js";
+import { $, clockStr, connectBtn, esc, leftMsgs, modeTabs, state } from "./core.js";
 
 // ── Left panel / session tab rendering ──
 export function applyRawKissVisibility() {
@@ -46,13 +46,17 @@ export function renderTab(tabIndex) {
 }
 
 // push a message into a tab's transcript
-export function tabMsg(tabIdx, dir, text) {
+// `ts` is the time the backend emitted the event (HH:MM:SS), so a replayed
+// transcript keeps the times it actually happened. Without it a page reload
+// would relabel every line with the reload time.
+export function tabMsg(tabIdx, dir, text, ts) {
   const t = state.tabs[tabIdx];
   if (!t) return;
+  const stamp = ts ? String(ts).slice(0, 5) : clockStr();
   t.msgs.push({
     dir: dir,
     text: text,
-    ts: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    ts: stamp,
   });
   if (tabIdx === state.activeTab) renderTab(tabIdx);
 }

@@ -31,6 +31,18 @@ export const divider = $("#divider");
 export const settingsOverlay = $("#settings-overlay");
 export const settingsBtn = $("#settings-btn");
 
+// Wall-clock stamp as HH:MM or HH:MM:SS, 24-hour, zero-padded. Built from
+// getHours/getMinutes rather than toLocaleTimeString: the locale formatter is
+// free to return "07:47 AM" depending on the host's ICU data, and a transcript
+// that mixes "07:47 AM" with "04:02:50" is unreadable. The backend stamps
+// events with the same shape, so replayed and live lines line up.
+export function clockStr(withSeconds = false) {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  const hhmm = `${p(d.getHours())}:${p(d.getMinutes())}`;
+  return withSeconds ? `${hhmm}:${p(d.getSeconds())}` : hhmm;
+}
+
 // HTML-escape a string for use as innerHTML text.
 export const esc = (t) => {
   const e = document.createElement("div");

@@ -23,7 +23,7 @@ listen("session-connected", (ev) => {
     state.tabs[tab].ns = 0;
     state.tabs[tab].nr = 0;
     refreshTabBar();
-    tabMsg(tab, "sys", `Connected to ${who}`);
+    tabMsg(tab, "sys", `Connected to ${who}`, ev.ts);
     if (incoming) {
       // Another station dialed our callsign: flash the tab and ding, but do
       // NOT steal focus — the operator may be mid-QSO on another tab.
@@ -37,7 +37,7 @@ listen("session-connected", (ev) => {
 listen("chat-bell", (ev) => {
   const { tab } = ev.payload;
   if (tab >= TAB_COUNT) return;
-  tabMsg(tab, "sys", "*** BELL ***");
+  tabMsg(tab, "sys", "*** BELL ***", ev.ts);
   if (tab !== state.activeTab) flashTab(tab);
   playSound(state.settings.soundBell, state.settings.soundVolume);
 });
@@ -48,7 +48,7 @@ listen("session-disconnected", (ev) => {
     state.tabs[tab].state = "disconnected";
     state.tabs[tab].remote = "";
     refreshTabBar();
-    tabMsg(tab, "sys", reason);
+    tabMsg(tab, "sys", reason, ev.ts);
     if (state.retryTimer) { clearInterval(state.retryTimer); state.retryTimer = null; }
     retryIndicator.className = "retry-indicator";
   }
@@ -70,7 +70,7 @@ listen("session-iframe", (ev) => {
       last.text += norm;
       if (tab === state.activeTab) renderTab(tab);
     } else {
-      tabMsg(tab, "rx", norm);
+      tabMsg(tab, "rx", norm, ev.ts);
     }
   }
 });
@@ -83,14 +83,14 @@ listen("session-sent", (ev) => {
     // as the last sent text — the node answers a CR with CR alone.
     const bare = String(text).replace(/[\r\n]/g, "").trim() === "";
     state.tabs[tab].lastSentText = bare ? "" : text;
-    tabMsg(tab, "tx", bare ? "[CR]" : text);
+    tabMsg(tab, "tx", bare ? "[CR]" : text, ev.ts);
   }
 });
 
 listen("ui-sent", (ev) => {
   const { dest, text, radio_header, raw_kiss } = ev.payload;
   const callsign = state.settings.callsign || "N0CALL";
-  ingestUnproto(callsign, dest, text, timeStr(), "UI+", radio_header || "", raw_kiss || "", true);
+  ingestUnproto(callsign, dest, text, ev.ts || timeStr(), "UI+", radio_header || "", raw_kiss || "", true);
 });
 
 listen("session-connecting", (ev) => {
@@ -104,7 +104,7 @@ listen("session-connecting", (ev) => {
 
 listen("unproto-frame", (ev) => {
   const { source, dest, info, frame_type, radio_header, raw_kiss_data, sent } = ev.payload;
-  ingestUnproto(source, dest, info, timeStr(), frame_type || "UI-", radio_header || "", raw_kiss_data || "", !!sent);
+  ingestUnproto(source, dest, info, ev.ts || timeStr(), frame_type || "UI-", radio_header || "", raw_kiss_data || "", !!sent);
 });
 
 listen("tnc-connected", (ev) => {
@@ -136,7 +136,7 @@ listen("tnc-disconnected", (ev) => {
       ? `TNC link closed — ${addr} (KISS mode DISABLED; the TNC is back at its command prompt)`
       : `TNC link closed — ${addr}`;
     if (state.conn) renderLinkDown(msg);
-    else tabMsg(state.activeTab, "sys", msg);
+    else tabMsg(state.activeTab, "sys", msg, ev.ts);
     return;
   }
   if (!state.conn || state.conn.id !== p.id) return;

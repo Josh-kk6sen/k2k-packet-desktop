@@ -69,9 +69,16 @@ impl Sink {
     }
 
     /// Record an event and push it to every connected browser.
+    ///
+    /// The frame carries the wall-clock time it was emitted, not the time the
+    /// browser happened to receive it. A page that reloads is replayed this
+    /// buffer, and without a stamp of its own every replayed line would be
+    /// labelled with the reload time — the monitor would look like the whole
+    /// session just happened at once.
     pub fn emit(&self, event: &str, payload: Value) {
         let seq = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        let frame = json!({ "event": event, "payload": payload, "seq": seq });
+        let ts = chrono::Local::now().format("%H:%M:%S").to_string();
+        let frame = json!({ "event": event, "payload": payload, "seq": seq, "ts": ts });
         {
             let mut h = lock(&self.history);
             if h.len() == REPLAY_EVENTS {
@@ -614,4 +621,32 @@ async fn dispatch(ctx: &Ctx, cmd: &str, a: &Value) -> Result<Value, String> {
         other => Err(format!("Unknown command: {other}")),
     };
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A replayed event must carry the time it was emitted. The browser labels
+    /// transcript lines from this stamp; without it every replayed line gets
+    /// the reload time and the whole session looks like it just happened.
+    #[test]
+    fn emitted_frames_carry_their_own_timestamp() {
+        let sink = Sink::new();
+        sink.emit("unproto-frame", json!({ "info": "hello" }));
+        let hist = sink.snapshot();
+        assert_eq!(hist.len(), 1);
+        let ts = hist[0].get("ts").and_then(|v| v.as_str()).unwrap_or("");
+        assert_eq!(ts.len(), 8, "HH:MM:SS, got {ts:?}");
+        let parts: Vec<&str> = ts.split(':').collect();
+        assert_eq!(parts.len(), 3);
+        for p in &parts {
+            assert_eq!(p.len(), 2, "zero-padded field in {ts:?}");
+            assert!(p.chars().all(|c| c.is_ascii_digit()), "digits in {ts:?}");
+        }
+        // The stamp must survive into the replay frame a browser receives.
+        let frame = hist[0].to_string();
+        assert!(frame.contains("\"ts\""));
+        assert_eq!(hist[0].get("seq").and_then(|v| v.as_u64()), Some(1));
+    }
 }

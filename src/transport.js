@@ -36,12 +36,12 @@ function addListener(event, fn) {
   };
 }
 
-function dispatch(event, payload) {
+function dispatch(event, payload, ts) {
   const set = listeners.get(event);
   if (!set) return;
   for (const fn of [...set]) {
     try {
-      fn({ event, payload });
+      fn({ event, payload, ts });
     } catch (e) {
       console.error("listener failed for " + event, e);
     }
@@ -79,7 +79,7 @@ function connect() {
         const seq = Number(ev.seq) || 0;
         if (seq && seq <= lastSeq) continue;
         if (seq) lastSeq = seq;
-        dispatch(ev.event, ev.payload);
+        dispatch(ev.event, ev.payload, ev.ts);
       }
       dispatch("web-snapshot", data);
       return;
@@ -88,7 +88,7 @@ function connect() {
       const seq = Number(data.seq) || 0;
       if (seq && seq <= lastSeq) return; // already seen via the snapshot
       if (seq) lastSeq = seq;
-      dispatch(data.event, data.payload);
+      dispatch(data.event, data.payload, data.ts);
     }
   };
   ws.onclose = () => {

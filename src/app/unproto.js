@@ -1,13 +1,13 @@
 // K2K Packet Desktop — unproto monitor: ingest, dedup path merging, header
 // rendering, the via-field helpers and the unproto send path.
 
-import { $, connCmd, divider, esc, phash, state, uClear, uCount, unprotoData, unprotoMsg, unprotoSend, unprotoStatus, unprotoTo, unprotoVia } from "./core.js";
+import { $, clockStr, connCmd, divider, esc, phash, state, uClear, uCount, unprotoData, unprotoMsg, unprotoSend, unprotoStatus, unprotoTo, unprotoVia } from "./core.js";
 import { renderTab } from "./render.js";
 import { invoke } from "../transport.js";
 
 // ── Unproto monitor ──
 export function timeStr() {
-  return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  return clockStr(true);
 }
 
 export function ingestUnproto(src, dst, payload, ts, frameType, radioHeader, rawKiss, sent) {
