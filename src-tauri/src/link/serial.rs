@@ -384,10 +384,44 @@ pub fn list_ports() -> Vec<(String, String)> {
     };
 
     ports.retain(|(name, desc)| !is_placeholder_tty(name, desc));
+    ports.extend(by_id_ports());
     // USB adapters first (that is what a TNC is plugged into), then other real
     // ports, then anything left undescribed; alphabetical within each rank.
     ports.sort_by(|a, b| port_rank(&a.1).cmp(&port_rank(&b.1)).then(a.0.cmp(&b.0)));
     ports
+}
+
+/// `/dev/serial/by-id/*` names are stable across USB re-enumeration, which is the
+/// only way to keep a two-adapter rig on the same setting when the kernel swaps
+/// `ttyUSB0`/`ttyUSB1` between boots. `available_ports()` never reports them, and
+/// since the field is a plain `<select>` (no hand typing) they have to come from
+/// the scan or they are unreachable.
+fn by_id_ports() -> Vec<(String, String)> {
+    const DIR: &str = "/dev/serial/by-id";
+    let entries = match std::fs::read_dir(DIR) {
+        Ok(e) => e,
+        Err(_) => return Vec::new(), // not Linux, or no such adapters
+    };
+    let mut out: Vec<(String, String)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            by_id_entry(path.to_string_lossy().as_ref(), std::fs::read_link(&path).ok())
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// One `by-id` entry: the symlink is the port, the file it resolves to is what
+/// the user recognises. Split out from the directory walk so it can be tested
+/// without real hardware.
+fn by_id_entry(link: &str, target: Option<std::path::PathBuf>) -> Option<(String, String)> {
+    let tty = target?.file_name()?.to_string_lossy().to_string();
+    if tty.is_empty() {
+        return None;
+    }
+    Some((link.to_string(), format!("stable name \u{2192} {tty}")))
 }
 
 /// A kernel placeholder tty: no hardware, no description, just a name the
@@ -468,6 +502,24 @@ mod tests {
         let mut writer = SerialWriter { tx: out_tx };
         let err = writer.write_all(b"x").await.unwrap_err();
         assert_eq!(err.kind(), ErrorKind::BrokenPipe);
+    }
+
+    /// A `by-id` symlink is listed under its stable name with the device it
+    /// points at; a broken or unreadable link is skipped rather than listed as a
+    /// port that cannot be opened.
+    #[test]
+    fn by_id_entries_use_the_stable_name_and_reported_target() {
+        let got = by_id_entry(
+            "/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_A10K4H7Q-if00-port0",
+            Some(std::path::PathBuf::from("../../ttyUSB0")),
+        );
+        let (name, desc) = got.expect("a resolvable link must be listed");
+        assert_eq!(
+            name,
+            "/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_A10K4H7Q-if00-port0"
+        );
+        assert_eq!(desc, "stable name \u{2192} ttyUSB0");
+        assert!(by_id_entry("/dev/serial/by-id/dead", None).is_none());
     }
 
     /// The port list must not bury a real adapter behind 32 phantom ttys — but

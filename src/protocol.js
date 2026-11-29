@@ -7,13 +7,6 @@ import { invoke } from "./transport.js";
 
 // Custom protocol dropdown (the styled popup, not a native <select>).
 (function (d) {
-  var rescan = d.getElementById("refresh-serial-ports");
-  if (rescan) {
-    rescan.addEventListener("click", function (e) {
-      e.preventDefault();
-      window.populateSerialPorts().then(function () { spOpen(); });
-    });
-  }
   var sel = d.getElementById("cs-protocol-selected");
   var opts = d.getElementById("cs-protocol-options");
   var hidden = d.getElementById("set-protocol");
@@ -38,140 +31,75 @@ import { invoke } from "./transport.js";
   });
 })(document);
 
-// Fill the serial-port dropdown from the backend.
+// Fill the Serial Port <select> from the backend.
 //
-// This was a `<datalist>` on the text field; WebView2 renders that as a small
-// autofill bubble holding bare port names, so the Windows list read "COM4" with
-// nothing else and did not look like a dropdown at all. The field is now a
-// combobox: click it and you get the same styled popup as the protocol select,
-// each row showing the port plus its description underneath in grey — and you
-// can still type a path by hand (a USB adapter that is not enumerated right now
-// stays usable, which a plain <select> would break).
-function serialPortSecondary(p) {
-  const desc = (p.description || "").trim();
-  if (desc) return desc;
-  // Windows: give the raw device name the way Linux shows the /dev path.
-  if (/^COM\d+$/i.test(p.port)) return "\\\\.\\" + p.port;
-  return "no description reported";
+// Deliberately a plain <select>, like Theme / Font Size / Baud Rate: one CSS
+// rule, one shared SVG chevron, the browser's own popup — which is also what
+// guarantees only one dropdown is open at a time. Hand-typing a port was
+// dropped in exchange for two guarantees: Linux `/dev/serial/by-id/*` stable
+// names come back from the scan, and a saved path the scan no longer sees is
+// injected so the setting can never silently disappear.
+var serialPortDescs = {};
+
+function spCaption(port) {
+  var cap = document.getElementById("serial-port-desc");
+  var sel = document.getElementById("set-serial-port");
+  if (!cap) return;
+  var desc = port ? serialPortDescs[port] || "" : "";
+  cap.textContent = desc;
+  if (sel) sel.title = port ? port + (desc ? " \u2014 " + desc : "") : "";
 }
 
-function spOptions() {
-  return document.getElementById("serial-port-options");
+function spAddOption(sel, value, label) {
+  var o = document.createElement("option");
+  o.value = value;
+  o.textContent = label;
+  sel.appendChild(o);
+  return o;
 }
 
-function spOpen() {
-  const box = spOptions();
-  if (!box) return;
-  box.classList.add("open");
-}
-
-function spClose() {
-  const box = spOptions();
-  if (box) box.classList.remove("open");
-}
-
-function pickSerialPort(value) {
-  const input = document.getElementById("set-serial-port");
-  if (!input) return;
-  input.value = value;
-  // Other modules listen for these (settings merge-save, console target); a
-  // programmatic .value assignment fires neither.
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-  input.dispatchEvent(new Event("change", { bubbles: true }));
-  // Focus before closing: the field reopens the list on focus, so closing first
-  // left the popup sitting open after a pick.
-  input.focus();
-  spClose();
-}
-
-// Typing filters the port list instead of being blocked: every row whose port or
-// description contains what is typed stays visible.
-function spFilter() {
-  const input = document.getElementById("set-serial-port");
-  const box = spOptions();
-  if (!input || !box) return;
-  const q = input.value.trim().toLowerCase();
-  let shown = 0;
-  box.querySelectorAll(".sp-opt[data-value]").forEach(function (row) {
-    const hay = (row.getAttribute("data-value") + " " + (row.getAttribute("data-desc") || "")).toLowerCase();
-    const hit = !q || hay.indexOf(q) !== -1;
-    row.style.display = hit ? "" : "none";
-    if (hit) shown++;
-  });
-  if (shown) spOpen();
-}
-
-window.populateSerialPorts = async function () {
-  var box = spOptions();
-  if (!box) return;
+window.populateSerialPorts = async function (keepValue) {
+  var sel = document.getElementById("set-serial-port");
+  if (!sel) return;
   var ports = [];
   try {
     ports = (await invoke("list_serial_ports")) || [];
   } catch (e) {
     ports = [];
   }
-  var current = ((document.getElementById("set-serial-port") || {}).value || "").toLowerCase();
-  box.innerHTML = "";
-  if (!ports.length) {
-    var empty = document.createElement("div");
-    empty.className = "cs-opt sp-opt sp-empty";
-    empty.textContent = "No serial ports found — type the device path";
-    box.appendChild(empty);
-    return;
-  }
+  // Preserve the selection across a rescan (the element is rebuilt, so its value
+  // would otherwise be lost). Falls back to the value settings asked for, since
+  // Settings populates its fields before the scan has answered.
+  var current = keepValue !== undefined ? keepValue : (sel.value || sel.dataset.want || "");
+  serialPortDescs = {};
   ports.forEach(function (p) {
-    var row = document.createElement("div");
-    row.className = "cs-opt sp-opt";
-    row.setAttribute("data-value", p.port);
-    row.setAttribute("data-desc", p.description || "");
-    var name = document.createElement("span");
-    name.className = "sp-opt-name";
-    name.textContent = p.port;
-    var desc = document.createElement("span");
-    desc.className = "sp-opt-desc";
-    desc.textContent = serialPortSecondary(p);
-    row.appendChild(name);
-    row.appendChild(desc);
-    row.title = p.port + (serialPortSecondary(p) ? " — " + serialPortSecondary(p) : "");
-    if (String(p.port).toLowerCase() === current) row.style.background = "var(--hover)";
-    row.addEventListener("click", function () {
-      pickSerialPort(this.getAttribute("data-value"));
-    });
-    box.appendChild(row);
+    serialPortDescs[p.port] = String(p.description || "").trim();
   });
+  sel.innerHTML = "";
+  var known = ports.some(function (p) { return p.port === current; });
+  if (current && !known) {
+    // Unplugged adapter, or a path set by hand: keep showing it instead of
+    // quietly switching the user's port to whatever is first in the list.
+    serialPortDescs[current] = "saved \u2014 not detected right now";
+    spAddOption(sel, current, current);
+  }
+  ports.forEach(function (p) { spAddOption(sel, p.port, p.port); });
+  if (!sel.options.length) spAddOption(sel, "", "no serial ports found");
+  if (current) sel.value = current;
+  spCaption(sel.value);
 };
 
-// Combobox wiring, once.
 (function (d) {
-  var input = d.getElementById("set-serial-port");
-  var box = spOptions();
-  if (!input || !box) return;
-  input.addEventListener("click", function (e) {
-    spOpen();
-    e.stopPropagation();
-  });
-  input.addEventListener("focus", spOpen);
-  input.addEventListener("input", spFilter);
-  input.addEventListener("keydown", function (e) {
-    if (e.key === "Escape") { spClose(); }
-    if (e.key === "Enter") {
-      // Enter takes the only remaining match, otherwise it just closes so the
-      // Settings form is never submitted by a stray keypress.
-      var rows = Array.prototype.filter.call(
-        box.querySelectorAll(".sp-opt[data-value]"),
-        function (r) { return r.style.display !== "none"; }
-      );
-      if (box.classList.contains("open") && rows.length === 1) {
-        e.preventDefault();
-        pickSerialPort(rows[0].getAttribute("data-value"));
-      } else {
-        spClose();
-      }
-    }
-  });
-  d.addEventListener("click", function (e) {
-    if (!e.target.closest || !e.target.closest("#serial-port-wrap")) spClose();
-  });
+  var sel = d.getElementById("set-serial-port");
+  if (!sel) return;
+  sel.addEventListener("change", function () { spCaption(this.value); });
+  var rescan = d.getElementById("refresh-serial-ports");
+  if (rescan) {
+    rescan.addEventListener("click", function (e) {
+      e.preventDefault();
+      window.populateSerialPorts();
+    });
+  }
 })(document);
 
 // Apply the port + KISS-settings visibility defaults for the chosen protocol

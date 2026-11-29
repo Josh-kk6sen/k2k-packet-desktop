@@ -138,7 +138,16 @@ export const SETTING_FIELDS = [
   // switching transports never clobbers the other transport's endpoint.
   { id: "set-serial-port", key: "serialPort",
     pull: (el) => el.value || "",
-    push: (el, v) => { el.value = v || ""; } },
+    // The list is built by populateSerialPorts and is empty until the scan
+    // returns, so assigning a path that is not (yet) an option would leave the
+    // select blank and store "" — silently losing the saved port. Remembers the
+    // wanted value and asks for a re-list containing it.
+    push: (el, v) => {
+      el.dataset.want = v || "";
+      var known = Array.prototype.some.call(el.options, function (o) { return o.value === v; });
+      if (v && !known && window.populateSerialPorts) window.populateSerialPorts(v);
+      else el.value = v || "";
+    } },
   { id: "set-baud", key: "baud",
     pull: (el) => parseInt(el.value) || 9600,
     push: (el, v) => { el.value = String(v || 9600); } },
