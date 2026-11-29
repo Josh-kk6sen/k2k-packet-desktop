@@ -50,6 +50,7 @@ jobs:
             curl wget file \
             libxdo-dev \
             libssl-dev \
+            libudev-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
             pkg-config
@@ -117,6 +118,7 @@ jobs:
             curl wget file \
             libxdo-dev \
             libssl-dev \
+            libudev-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
             pkg-config
