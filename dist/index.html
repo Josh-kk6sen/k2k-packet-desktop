@@ -101,8 +101,8 @@ if(!window.__TAURI_INTERNALS__ && /[?&]preview\b/.test(location.search)){
   }
 }
 </script>
-  <script type="module" crossorigin src="/assets/index-BvNIP_U2.js"></script>
-  <link rel="stylesheet" crossorigin href="/assets/index-C1GtcAsc.css">
+  <script type="module" crossorigin src="/assets/index-CLir4Wi4.js"></script>
+  <link rel="stylesheet" crossorigin href="/assets/index-DsMywZo-.css">
 </head>
 <body>
 <div id="app">
@@ -247,8 +247,11 @@ if(!window.__TAURI_INTERNALS__ && /[?&]preview\b/.test(location.search)){
       <div class="sg" id="serial-settings-group" style="display:none"><h3>Serial TNC</h3>
         <div class="sr"><label>Serial Port <span style="color:var(--muted);font-size:calc(var(--app-font-size) - 3px)">Device the TNC is plugged into (pick or type a path)</span></label>
           <div style="display:flex;gap:6px;align-items:stretch">
-            <input id="set-serial-port" list="serial-port-list" placeholder="/dev/ttyUSB0" style="flex:1" />
-            <datalist id="serial-port-list"></datalist>
+            <div class="cs-wrapper sp-wrap" id="serial-port-wrap">
+              <input id="set-serial-port" placeholder="/dev/ttyUSB0 or COM4" autocomplete="off" spellcheck="false" />
+              <span class="cs-arrow sp-arrow">&#9660;</span>
+              <div class="cs-options sp-options" id="serial-port-options"></div>
+            </div>
             <button type="button" id="refresh-serial-ports" title="Rescan serial ports">Scan</button>
           </div>
         </div>
