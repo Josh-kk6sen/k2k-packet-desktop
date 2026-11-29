@@ -173,12 +173,42 @@ impl StreamFilter {
                 return;
             }
         }
-        if line.trim() == "cmd:" && self.last_emitted.as_deref().map(str::trim) == Some("cmd:") {
-            return;
+        // `cmd:` is a prompt, not the start of a sentence: split it off so a
+        // banner or monitor frame lands on its own line the way a terminal
+        // redrawing at the prompt would show it.
+        for part in split_prompt(&line) {
+            if part.trim() == "cmd:"
+                && self.last_emitted.as_deref().map(str::trim) == Some("cmd:")
+            {
+                continue;
+            }
+            self.last_emitted = Some(part.clone());
+            out.push(part);
         }
-        self.last_emitted = Some(line.clone());
-        out.push(line);
     }
+}
+
+/// The KPC-3 prints `cmd:` with no trailing CR, so whatever arrives next — a
+/// `*** CONNECTED` banner, a monitor frame, node text — is glued to it in the
+/// byte stream (`cmd:*** CONNECTED to KBANN VIA AUBNOD`). A real terminal
+/// redraws at the prompt; here the line is split so the pane reads the same.
+fn split_prompt(line: &str) -> Vec<String> {
+    const PROMPT: &str = "cmd:";
+    let lead_len = line.len() - line.trim_start().len();
+    let rest = &line[lead_len..];
+    let Some(after) = rest.strip_prefix(PROMPT) else {
+        return vec![line.to_string()];
+    };
+    let after = after.trim();
+    if after.is_empty() {
+        return vec![line.to_string()];
+    }
+    let mut out = Vec::with_capacity(2);
+    // The prompt keeps its own line; indentation before it belongs there, not to
+    // the sentence that follows.
+    out.push(PROMPT.to_string());
+    out.push(after.to_string());
+    out
 }
 
 fn spawn_reader(
@@ -510,5 +540,44 @@ mod tests {
             emitted.extend(f.push(&[b'x'; 100]));
         }
         assert!(!emitted.is_empty(), "nothing flushed");
+    }
+
+    #[test]
+    fn a_prompt_glued_to_a_connect_banner_is_split() {
+        // Captured from the unit: `cmd:` has no trailing CR, so the far end's
+        // `*** CONNECTED` arrives on the same line and the pane showed
+        // `cmd:*** CONNECTED to KBANN VIA AUBNOD`.
+        let mut f = StreamFilter::new();
+        let out = f.push(b"cmd:*** CONNECTED to KBANN VIA AUBNOD\r\n");
+        assert_eq!(
+            out,
+            vec![
+                "cmd:".to_string(),
+                "*** CONNECTED to KBANN VIA AUBNOD".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_prompt_glued_to_a_monitor_frame_is_split_then_collapses() {
+        // Same mechanism for MONITOR output; the second bare prompt must still
+        // be collapsed, which only works if `cmd:` is its own emitted line.
+        let mut f = StreamFilter::new();
+        let out = f.push(b"cmd:KK6SEN>KBANN,AUBNOD: <<UA>>:\r\n");
+        assert_eq!(
+            out,
+            vec![
+                "cmd:".to_string(),
+                "KK6SEN>KBANN,AUBNOD: <<UA>>:".to_string()
+            ]
+        );
+        assert_eq!(f.push(b"cmd:\r\n"), vec!["cmd:".to_string()]);
+        assert!(f.push(b"cmd:\r\n").is_empty(), "column of prompts");
+    }
+
+    #[test]
+    fn a_prompt_alone_is_left_untouched() {
+        let mut f = StreamFilter::new();
+        assert_eq!(f.push(b"cmd:\r\n"), vec!["cmd:".to_string()]);
     }
 }
