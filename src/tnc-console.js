@@ -2,14 +2,16 @@
 //
 // A TNC in KISS mode ignores ASCII, so this window is a mode of its own: it
 // takes the serial port, leaves KISS with `C0 FF C0`, and puts the TNC at its
-// `cmd:` prompt. Commands go out as text, replies come back exactly as the TNC
-// sent them (no parsing — DISP/HELP/MHEARD are multi-line). Closing can send
-// the TNC back to KISS so the next Connect is instant.
+// `cmd:` prompt. Commands go out as text; the TNC's output arrives on its own
+// (the `tnc-console-data` event), exactly as the unit sent it — no parsing,
+// because DISP/HELP/MHEARD are multi-line and `*** CONNECTED` answers only when
+// the far end does. Closing can send the TNC back to KISS so the next Connect
+// is instant.
 //
 // The button lives in the top bar and only appears for KISS-SERIAL, because no
 // other transport has a command channel.
 
-import { invoke } from "./transport.js";
+import { invoke, listen } from "./transport.js";
 
 let isOpen = false;
 let opening = false;
@@ -158,32 +160,20 @@ function appendInline(text) {
   }
 }
 
-// The TNC has ECHO on, so it repeats the command we just sent — and we already
-// show it on the prompt line. Drop the duplicate leading line from the reply.
-function stripEcho(reply, line) {
-  let t = String(reply).replace(/\r/g, "");
-  const cut = t.indexOf("\n");
-  const head = (cut === -1 ? t : t.slice(0, cut)).trim().toLowerCase();
-  if (head === line.trim().toLowerCase()) {
-    t = cut === -1 ? "" : t.slice(cut + 1);
-  }
-  return t.replace(/^\n+/, "").replace(/\n+$/, "");
-}
-
 async function doSend() {
   const input = el("tnc-input");
   if (!input || !isOpen) return;
   const line = input.value.trim();
-  if (!line) return;
   input.value = "";
-  history.push(line);
-  histPos = history.length;
-  appendInline(line);
-  setBusy(true);
+  // A terminal sends one CR on an empty line — that is how a node is asked for
+  // its prompt. It used to be swallowed as "nothing typed".
+  if (line) {
+    history.push(line);
+    histPos = history.length;
+    appendInline(line);
+  }
   try {
-    const reply = await invoke("tnc_console_send", { line: line });
-    const shown = stripEcho(reply, line);
-    if (shown) append(shown);
+    await invoke("tnc_console_send", { line: line });
   } catch (e) {
     append(String(e), "tnc-err");
     // A send fails when the port went away (USB unplugged, service restart).
@@ -192,10 +182,33 @@ async function doSend() {
       isOpen = false;
       append("Console session is closed — reopen the console.", "tnc-dim");
     }
-  } finally {
-    setBusy(false);
-    input.focus();
   }
+  input.focus();
+}
+
+// The TNC's command character (`COMMAND $03`). A text input cannot carry a
+// control byte, so Ctrl-C is captured here and sent as one raw 0x03: it is how
+// you get `cmd:` back while connected, and how you leave a node prompt.
+async function doCtrlC() {
+  if (!isOpen) return;
+  try {
+    await invoke("tnc_console_ctrl_c");
+  } catch (e) {
+    append(String(e), "tnc-err");
+  }
+}
+
+// Streamed output: complete lines, as the TNC sent them. One div per line so
+// the pane keeps its scrollback and stays selectable.
+function appendStreamed(text) {
+  const out = el("tnc-output");
+  if (!out || !text) return;
+  String(text).split("\n").forEach(function (line) {
+    const div = document.createElement("div");
+    div.textContent = line;
+    out.appendChild(div);
+  });
+  out.scrollTop = out.scrollHeight;
 }
 
 async function doClosePort() {
@@ -266,6 +279,14 @@ function wire() {
   const sendBtn = el("tnc-send");
   if (sendBtn) sendBtn.addEventListener("click", doSend);
 
+  // Before Framework 3 this module read the reply out of the send call, so
+  // anything asynchronous (a `C` banner, monitor text, a mailbox prompt) only
+  // appeared on the next keystroke. The backend streams it now.
+  listen("tnc-console-data", function (e) {
+    const payload = (e && e.payload) || {};
+    appendStreamed(payload.text);
+  });
+
   // Esc closes the window (releasing the port, same as the X). While the
   // confirm popup is up, Esc means Cancel — never "yes".
   document.addEventListener("keydown", function (e) {
@@ -291,6 +312,9 @@ function wire() {
       if (e.key === "Enter") {
         e.preventDefault();
         doSend();
+      } else if (e.ctrlKey && (e.key === "c" || e.key === "C")) {
+        e.preventDefault();
+        doCtrlC();
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         if (!history.length) return;

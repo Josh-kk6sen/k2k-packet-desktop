@@ -148,6 +148,7 @@ pub fn run() {
             commands::list_serial_ports,
             commands::tnc_console_open,
             commands::tnc_console_send,
+            commands::tnc_console_ctrl_c,
             commands::tnc_console_close,
             commands::tnc_console_status,
             commands::ax25_connect,

@@ -440,14 +440,20 @@ async fn dispatch(ctx: &Ctx, cmd: &str, a: &Value) -> Result<Value, String> {
         .await
         .map(|_| Value::Null),
         "list_serial_ports" => crate::commands::list_serial_ports_impl().map(Value::from),
-        "tnc_console_open" => {
-            crate::commands::tnc_console_open_impl(st, arg(a, "device")?, arg(a, "baud")?)
-                .await
-                .map(Value::from)
-        }
+        "tnc_console_open" => crate::commands::tnc_console_open_impl(
+            st,
+            out.clone(),
+            arg(a, "device")?,
+            arg(a, "baud")?,
+        )
+        .await
+        .map(Value::from),
         "tnc_console_send" => crate::commands::tnc_console_send_impl(arg(a, "line")?)
             .await
             .map(Value::from),
+        "tnc_console_ctrl_c" => crate::commands::tnc_console_ctrl_c_impl()
+            .await
+            .map(|_| Value::Null),
         "tnc_console_close" => crate::commands::tnc_console_close_impl(arg(a, "enter_kiss")?)
             .await
             .map(Value::from),

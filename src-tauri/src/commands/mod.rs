@@ -283,14 +283,21 @@ pub async fn tnc_console_open(
     device: String,
     baud: u32,
     state: tauri::State<'_, session::AppState>,
+    app_handle: tauri::AppHandle,
 ) -> Result<String, String> {
-    tnc_console_open_impl(&state, device, baud).await
+    tnc_console_open_impl(&state, crate::app::Out::tauri(app_handle), device, baud).await
 }
 
 /// Send a command line to the TNC console (Tauri command).
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn tnc_console_send(line: String) -> Result<String, String> {
     tnc_console_send_impl(line).await
+}
+
+/// Send the TNC's command character (Ctrl-C) with no terminator (Tauri command).
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn tnc_console_ctrl_c() -> Result<(), String> {
+    tnc_console_ctrl_c_impl().await
 }
 
 /// Close the TNC console (Tauri command).
@@ -703,6 +710,7 @@ pub const COMMAND_SURFACE: &[&str] = &[
     "commands::list_serial_ports",
     "commands::tnc_console_open",
     "commands::tnc_console_send",
+    "commands::tnc_console_ctrl_c",
     "commands::tnc_console_close",
     "commands::tnc_console_status",
     "commands::ax25_connect",

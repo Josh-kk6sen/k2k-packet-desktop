@@ -6,9 +6,11 @@
 use super::*;
 
 /// Open a command console on a serial TNC and return the text the TNC produced
-/// on the way to its prompt (banner + `cmd:`).
+/// on the way to its prompt (banner + `cmd:`). Everything after that arrives on
+/// the `tnc-console-data` event stream.
 pub async fn tnc_console_open_impl(
     state: &session::AppState,
+    app_handle: crate::app::Out,
     device: String,
     baud: u32,
 ) -> Result<String, String> {
@@ -17,15 +19,21 @@ pub async fn tnc_console_open_impl(
             "{device} is in use by a KISS connection — disconnect it before opening the TNC console"
         ));
     }
-    crate::link::console::open_path(&device, baud).await
+    crate::link::console::open_path(&device, baud, app_handle).await
 }
 
-/// Send one command line to the TNC console and return its reply.
+/// Send one command line to the TNC console. Write-only — the reply comes back
+/// on the `tnc-console-data` stream (a `C` can take a whole FRACK interval to
+/// answer, and its banner must not wait for the next keystroke).
 pub async fn tnc_console_send_impl(line: String) -> Result<String, String> {
-    if line.trim().is_empty() {
-        return Ok(String::new());
-    }
     crate::link::console::send_line(&line).await
+}
+
+/// Send the TNC's own command character (Ctrl-C, `COMMAND $03`) with no
+/// terminator — how you get `cmd:` back while connected, or leave a node's
+/// prompt. The input field cannot carry a control byte.
+pub async fn tnc_console_ctrl_c_impl() -> Result<(), String> {
+    crate::link::console::write_raw(b"\x03").await
 }
 
 /// Close the console. With `enter_kiss`, the TNC is put back into KISS first.
@@ -187,7 +195,6 @@ pub async fn pbbs_users_impl(state: &session::AppState) -> Result<PbbsUsers, Str
             // badge read "PBBS 1/4" with nobody on the board.
             users += c
                 .bbs
-
                 .server_sessions
                 .iter()
                 .flatten()

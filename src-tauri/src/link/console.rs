@@ -5,8 +5,16 @@
 // going back (or not). This module owns that whole mode, one session at a time:
 //
 //   open   → serial::KISS_EXIT, wait for `cmd:`, hand back the banner text
-//   send   → write "COMMAND\r", read until the TNC goes quiet, return the text
+//   stream → a background reader pushes whatever the TNC says, as it says it
+//   send   → write "COMMAND\r" only; the reply arrives on the stream
 //   close  → optionally `INTFACE KISS` + `RESET`, then drop the port
+//
+// The console is a terminal, not a request/response API. It used to read the
+// reply inside `send_line`, which meant everything asynchronous — `*** CONNECTED`
+// after a `C` (the far end has to answer first), monitor lines, beacons, incoming
+// text, the mailbox's `(BBS)>` prompt — sat in the tty buffer until the user
+// typed something else. Now one task owns the read half and emits
+// `tnc-console-data` events; `send_line` is write-only.
 //
 // The port stays open between calls, which is why the session lives in a global
 // slot rather than being re-opened per command (a re-open would reset the TNC's
@@ -15,16 +23,22 @@
 // the console refuses to open while a KISS connection owns the device — two
 // readers on one tty silently steal each other's bytes.
 
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
 use super::serial::{self, SerialConfig, SerialReader, SerialWriter};
+use crate::kernel::output::KernelOutput;
 
 struct Session {
     path: String,
     writer: SerialWriter,
-    reader: SerialReader,
+    /// Shared with the reader task. `close()` stops the task before touching it.
+    reader: Arc<Mutex<SerialReader>>,
+    filter: Arc<StdMutex<StreamFilter>>,
+    stop: Arc<AtomicBool>,
+    task: tokio::task::JoinHandle<()>,
 }
 
 fn slot() -> &'static Mutex<Option<Session>> {
@@ -32,46 +46,58 @@ fn slot() -> &'static Mutex<Option<Session>> {
     SLOT.get_or_init(|| Mutex::new(None))
 }
 
+fn lock_filter(f: &StdMutex<StreamFilter>) -> std::sync::MutexGuard<'_, StreamFilter> {
+    // A poisoned filter is not worth killing the console over: it holds text,
+    // not state anything else depends on.
+    f.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Device path if a console session is open.
 pub async fn status() -> Option<String> {
     slot().lock().await.as_ref().map(|s| s.path.clone())
 }
 
-/// Strip wire noise from what the TNC sent. In terminal mode the unit echoes
-/// the KISS-exit bytes we write first: 0xC0 comes back as `$` and the trailing
-/// 0xFF 0xC0 draws `EH?`. Neither is information, so the window should open on
-/// the banner. Control bytes are dropped in both modes — a reply that echoes
-/// binary would otherwise render as junk in the pane.
+/// Decide whether one line of TNC output is worth showing, and return it
+/// stripped of wire noise.
+///
+/// In terminal mode the unit echoes the KISS-exit bytes we write first: 0xC0
+/// comes back as `$` and the trailing 0xFF 0xC0 draws `EH?`. Neither is
+/// information. Only a *trailing* run of `$` is an artifact — `DISP` prints real
+/// values like `CANLINE  $18`, which must survive untouched.
+fn clean_line(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.chars().all(|c| c == '$') {
+        return None;
+    }
+    let mut line = line.to_string();
+    let end = line.trim_end();
+    let no_dollar = end.trim_end_matches('$');
+    // Any trailing run is an artifact — including a single one glued to the
+    // prompt (`cmd:$`), which an off-by-one used to keep.
+    if no_dollar.len() != end.len() && !no_dollar.trim().is_empty() {
+        line = no_dollar.trim_end().to_string();
+    }
+    if line.trim().is_empty() {
+        return None;
+    }
+    Some(line)
+}
+
+/// Drop control bytes AND the U+FFFD that `from_utf8_lossy` substitutes for
+/// binary: the KISS-exit bytes echo back as 0xC0 0xFF 0xC0, which is not text
+/// and must not reach the pane as replacement characters.
+fn is_printable(c: char) -> bool {
+    c == '\r' || c == '\n' || (c >= ' ' && c != '\u{7f}' && c != '\u{fffd}')
+}
+
 fn clean(raw: &[u8], drop_artifacts: bool) -> String {
     let text = String::from_utf8_lossy(raw);
-    // Drop control bytes AND the U+FFFD that from_utf8_lossy substitutes for
-    // binary: the KISS-exit bytes echo back as 0xC0 0xFF 0xC0, which is not
-    // text and must not reach the pane as replacement characters.
-    let printable: String = text
-        .chars()
-        .filter(|c| *c == '\r' || *c == '\n' || (*c >= ' ' && *c != '\u{7f}' && *c != '\u{fffd}'))
-        .collect();
+    let printable: String = text.chars().filter(|c| is_printable(*c)).collect();
     let mut kept: Vec<String> = Vec::new();
     for line in printable.split(['\r', '\n']) {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.chars().all(|c| c == '$') {
+        let Some(line) = clean_line(line) else {
             continue;
-        }
-        // A `$` at the end of a line is the TNC echoing a byte it could not
-        // parse (0xC0). It shows up alone ("    $") and glued to a prompt
-        // ("cmd:    $"). Only a trailing run is an artifact: DISP prints real
-        // values like "CANLINE  $18", which must survive untouched.
-        let mut line = line.to_string();
-        let end = line.trim_end();
-        let no_dollar = end.trim_end_matches('$');
-        // Any trailing run is an artifact — including a single one glued to the
-        // prompt (`cmd:$`), which an off-by-one used to keep.
-        if no_dollar.len() != end.len() && !no_dollar.trim().is_empty() {
-            line = no_dollar.trim_end().to_string();
-        }
-        if line.trim().is_empty() {
-            continue;
-        }
+        };
         if drop_artifacts && line.trim() == "EH?" {
             continue;
         }
@@ -85,10 +111,107 @@ fn clean(raw: &[u8], drop_artifacts: bool) -> String {
     kept.join("\r\n")
 }
 
+/// Streaming counterpart of `clean`: the TNC sends fragments, so a line must
+/// survive across chunk boundaries. Bytes accumulate in `pending` and only a
+/// complete line is emitted; the same noise rules apply, plus two terminal-only
+/// ones (collapse repeated prompts, and swallow the echo of what we typed).
+struct StreamFilter {
+    pending: String,
+    last_emitted: Option<String>,
+    /// What we last wrote. The unit has `ECHO ON`, so it comes back as a line of
+    /// its own and the user would see every command twice.
+    echo: Option<(String, Instant)>,
+}
+
+impl StreamFilter {
+    fn new() -> Self {
+        Self {
+            pending: String::new(),
+            last_emitted: None,
+            echo: None,
+        }
+    }
+
+    fn set_echo(&mut self, line: &str) {
+        let line = line.trim();
+        self.echo = if line.is_empty() {
+            None
+        } else {
+            Some((line.to_string(), Instant::now()))
+        };
+    }
+
+    fn push(&mut self, raw: &[u8]) -> Vec<String> {
+        let text = String::from_utf8_lossy(raw);
+        let mut out = Vec::new();
+        for c in text.chars() {
+            if c == '\r' || c == '\n' {
+                self.flush_into(&mut out);
+            } else if is_printable(c) {
+                self.pending.push(c);
+                // A line that never terminates must not grow without bound:
+                // flush what we have so the pane keeps up.
+                if self.pending.len() > 1024 {
+                    self.flush_into(&mut out);
+                }
+            }
+        }
+        out
+    }
+
+    fn flush_into(&mut self, out: &mut Vec<String>) {
+        let line = std::mem::take(&mut self.pending);
+        let Some(line) = clean_line(&line) else {
+            return;
+        };
+        // Our own command, echoed by the TNC. Short-lived: an echo that never
+        // matches (the TNC was busy, the text was consumed by a node) must not
+        // swallow a genuinely similar line minutes later.
+        if let Some((sent, at)) = self.echo.as_ref() {
+            if at.elapsed() < Duration::from_secs(5) && line.trim().eq_ignore_ascii_case(sent) {
+                self.echo = None;
+                return;
+            }
+        }
+        if line.trim() == "cmd:" && self.last_emitted.as_deref().map(str::trim) == Some("cmd:") {
+            return;
+        }
+        self.last_emitted = Some(line.clone());
+        out.push(line);
+    }
+}
+
+fn spawn_reader(
+    reader: Arc<Mutex<SerialReader>>,
+    filter: Arc<StdMutex<StreamFilter>>,
+    stop: Arc<AtomicBool>,
+    out: crate::app::Out,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let chunk = {
+                let mut guard = reader.lock().await;
+                serial::read_for(&mut guard, Duration::from_millis(120)).await
+            };
+            if chunk.is_empty() {
+                continue;
+            }
+            let lines = lock_filter(&filter).push(&chunk);
+            for line in lines {
+                out.emit("tnc-console-data", serde_json::json!({ "text": line }));
+            }
+        }
+    })
+}
+
 /// Take the port and put the TNC at its command prompt. Returns everything the
 /// TNC said while getting there (banner, echoed CRs, `cmd:`) so the user sees a
-/// real terminal rather than a blank window.
-pub async fn open_path(path: &str, baud: u32) -> Result<String, String> {
+/// real terminal rather than a blank window; from then on the reader task
+/// streams whatever arrives.
+pub async fn open_path(path: &str, baud: u32, out: crate::app::Out) -> Result<String, String> {
     let mut slot = slot().lock().await;
     if let Some(s) = slot.as_ref() {
         return Err(format!(
@@ -156,54 +279,58 @@ pub async fn open_path(path: &str, baud: u32) -> Result<String, String> {
             "TNC answered at its command prompt (no banner: it was already out of KISS).\r\n{text}"
         );
     }
+
+    let reader = Arc::new(Mutex::new(reader));
+    let filter = Arc::new(StdMutex::new(StreamFilter::new()));
+    let stop = Arc::new(AtomicBool::new(false));
+    let task = spawn_reader(reader.clone(), filter.clone(), stop.clone(), out);
     *slot = Some(Session {
         path: path.to_string(),
         writer,
         reader,
+        filter,
+        stop,
+        task,
     });
     Ok(text)
 }
 
-/// Send one command line and return the TNC's reply. Reads until the TNC is
-/// quiet: some commands (`DISP`, `HELP`, `MHEARD`) answer with many lines, so a
-/// single fixed read would truncate them.
+/// Send one command line. Write-only: the TNC's answer arrives on the
+/// `tnc-console-data` stream, so a command that takes seconds to answer
+/// (`C`, `DISP`) no longer blocks the window or strands its output.
+///
+/// An empty line sends a bare CR — that is how a terminal asks a node for its
+/// prompt, and it was previously swallowed as "nothing to do".
 pub async fn send_line(line: &str) -> Result<String, String> {
     let mut slot = slot().lock().await;
     let session = slot
         .as_mut()
         .ok_or_else(|| "TNC console is not open".to_string())?;
 
-    let mut bytes = line.trim_end_matches(['\r', '\n']).as_bytes().to_vec();
+    let text = line.trim_end_matches(['\r', '\n']);
+    let mut bytes = text.as_bytes().to_vec();
     bytes.push(b'\r');
     session
         .writer
         .try_send_blocking(&bytes)
         .map_err(|e| format!("Could not send to TNC: {e}"))?;
+    lock_filter(&session.filter).set_echo(text);
+    Ok(String::new())
+}
 
-    let mut out = Vec::new();
-    let mut quiet_rounds = 0;
-    for _ in 0..16 {
-        let chunk = serial::read_for(&mut session.reader, Duration::from_millis(250)).await;
-        if chunk.is_empty() {
-            quiet_rounds += 1;
-            // Two silent rounds after we have something = the reply is done.
-            if quiet_rounds >= 2 && !out.is_empty() {
-                break;
-            }
-        } else {
-            quiet_rounds = 0;
-            out.extend_from_slice(&chunk);
-            // The unit prints its prompt only when the command has finished, so
-            // that is the end of the reply — no need to wait out quiet rounds
-            // (the old test here could never fire: quiet_rounds had just been
-            // reset to 0, so every command paid a fixed extra ~500 ms).
-            if serial::contains(&out, b"cmd:") {
-                break;
-            }
-        }
-    }
-
-    Ok(clean(&out, false))
+/// Write raw bytes with no terminator — the console's escape hatch for
+/// control characters the input field cannot carry (`Ctrl-C` = the TNC's
+/// command character, `COMMAND $03`).
+pub async fn write_raw(bytes: &[u8]) -> Result<(), String> {
+    let mut slot = slot().lock().await;
+    let session = slot
+        .as_mut()
+        .ok_or_else(|| "TNC console is not open".to_string())?;
+    session
+        .writer
+        .try_send_blocking(bytes)
+        .map_err(|e| format!("Could not send to TNC: {e}"))?;
+    Ok(())
 }
 
 /// Release the port. `enter_kiss` puts the TNC back in KISS mode first so the
@@ -215,6 +342,13 @@ pub async fn close(enter_kiss: bool) -> Result<String, String> {
         .take()
         .ok_or_else(|| "TNC console is not open".to_string())?;
 
+    // Stop streaming before we read the port ourselves: two readers on one tty
+    // silently steal each other's bytes, which is the whole reason the console
+    // owns the device exclusively.
+    session.stop.store(true, Ordering::Relaxed);
+    let _ = tokio::time::timeout(Duration::from_millis(1500), &mut session.task).await;
+    session.task.abort();
+
     if !enter_kiss {
         return Ok("Port released; TNC left at the command prompt.".to_string());
     }
@@ -223,9 +357,10 @@ pub async fn close(enter_kiss: bool) -> Result<String, String> {
         .writer
         .try_send_blocking(b"INTFACE KISS\r")
         .map_err(|e| format!("Could not send INTFACE KISS: {e}"))?;
+    let mut reader = session.reader.lock().await;
     let mut reply = Vec::new();
     for _ in 0..8 {
-        let chunk = serial::read_for(&mut session.reader, Duration::from_millis(300)).await;
+        let chunk = serial::read_for(&mut reader, Duration::from_millis(300)).await;
         if chunk.is_empty() && !reply.is_empty() {
             break;
         }
@@ -253,7 +388,7 @@ pub async fn close(enter_kiss: bool) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::clean;
+    use super::{clean, StreamFilter};
 
     #[test]
     fn kiss_exit_echo_never_reaches_the_pane() {
@@ -312,5 +447,68 @@ mod tests {
     fn all_dollar_lines_are_dropped() {
         let out = clean(b"\r\n  $$\r\ncmd:", true);
         assert_eq!(out, "cmd:");
+    }
+
+    #[test]
+    fn a_line_split_across_reads_is_assembled_once() {
+        // The reader gets whatever the serial port had; a line can straddle two
+        // chunks. Emitting the halves separately is what a naive reader does.
+        let mut f = StreamFilter::new();
+        assert!(f.push(b"*** CONNE").is_empty());
+        let out = f.push(b"CTED to AUBNOD\r\n");
+        assert_eq!(out, vec!["*** CONNECTED to AUBNOD".to_string()]);
+    }
+
+    #[test]
+    fn an_asynchronous_banner_is_emitted_without_a_command_following_it() {
+        // The original defect: `C aubnod` returned before the far end answered,
+        // so `*** CONNECTED` sat in the buffer until the next send.
+        let mut f = StreamFilter::new();
+        f.set_echo("C aubnod");
+        let out = f.push(b"C aubnod\r\n*** CONNECTED to AUBNOD\r\n");
+        assert_eq!(
+            out,
+            vec!["*** CONNECTED to AUBNOD".to_string()],
+            "echo not swallowed, or banner lost"
+        );
+    }
+
+    #[test]
+    fn streaming_echo_suppression_expires() {
+        let mut f = StreamFilter::new();
+        f.set_echo("MYCALL");
+        assert!(f.push(b"MYCALL\r\n").is_empty(), "echo must be swallowed");
+        // The echo is used up: the same text arriving again is real output.
+        assert_eq!(f.push(b"MYCALL\r\n"), vec!["MYCALL".to_string()]);
+    }
+
+    #[test]
+    fn streaming_keeps_real_values_and_drops_echo_noise() {
+        let mut f = StreamFilter::new();
+        let out = f.push(b"\xc0\xff\xc0\r\ncmd:    $\r\nCANLINE  $18 (CTRL-X)\r\ncmd:");
+        assert_eq!(
+            out,
+            vec!["cmd:".to_string(), "CANLINE  $18 (CTRL-X)".to_string()],
+            "prompt collapse or $-value handling broke: {out:?}"
+        );
+    }
+
+    #[test]
+    fn streaming_prompt_is_collapsed_only_when_repeated() {
+        let mut f = StreamFilter::new();
+        assert_eq!(f.push(b"cmd:\r\n"), vec!["cmd:".to_string()]);
+        assert!(f.push(b"\r\ncmd:\r\n").is_empty(), "column of prompts");
+    }
+
+    #[test]
+    fn unterminated_chatter_cannot_grow_without_bound() {
+        // A TNC that never sends CR (or a line of binary) must not accumulate
+        // forever: over the cap the partial line is flushed as-is.
+        let mut f = StreamFilter::new();
+        let mut emitted = Vec::new();
+        for _ in 0..12 {
+            emitted.extend(f.push(&[b'x'; 100]));
+        }
+        assert!(!emitted.is_empty(), "nothing flushed");
     }
 }
