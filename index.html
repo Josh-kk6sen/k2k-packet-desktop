@@ -471,7 +471,7 @@ if(!window.__TAURI_INTERNALS__ && /[?&]preview\b/.test(location.search)){
 <h3>Hardware TNC (Serial KISS)</h3>
 <p>Set the protocol to <strong>Serial KISS (Kantronics)</strong>, pick the serial device (or type its path) and the TNC's computer-port baud rate. Leave <strong>Put TNC in KISS mode on connect</strong> on unless the TNC is already sitting in KISS: the app then waits for the TNC to acknowledge <code>INTFACE KISS</code> before it starts sending frames, and reports what the TNC actually answered if it refuses.</p>
 <p><strong>KISS disables the TNC's own features.</strong> While the app holds the TNC in KISS, its PBBS, KA-Node, digipeating and monitor are all inactive — KISS turns the TNC into a modem and gives packet processing to the app. Disconnecting sends the KISS exit sequence and puts the TNC back at the <code>cmd:</code> prompt, so those features come back.</p>
-<p>Two cases where the TNC can be left in KISS by accident: the app is killed or crashes (no disconnect runs), or another program opens the port. KISS mode survives a power cycle, so the TNC will boot straight back into it. The <strong>TNC console</strong> button (<span class="key">&gt;_</span>, top bar, serial only) fixes that: it leaves KISS, gives you the command prompt, and offers to put the TNC back into KISS when you close it.</p>
+<p>Two cases where the TNC can be left in KISS by accident: the app is killed or crashes (no disconnect runs), or another program opens the port. KISS mode survives a power cycle, so the TNC will boot straight back into it. The <strong>TNC console</strong> button (<span class="key">&gt;_</span>, top bar, serial only) fixes that: it leaves KISS and gives you the command prompt. Closing the console leaves the TNC at <code>cmd:</code> by default — tick <strong>Put the TNC back into KISS mode when the port is closed</strong> only if you want the next Connect to be instant; otherwise the mailbox and KA-Node stay live, and <strong>Connect</strong> re-enters KISS when you are ready.</p>
 
 <h3>Tips</h3>
 <p>
@@ -507,7 +507,7 @@ if(!window.__TAURI_INTERNALS__ && /[?&]preview\b/.test(location.search)){
       <input id="tnc-input" placeholder="Type a TNC command" spellcheck="false" autocomplete="off" />
       <button id="tnc-send">Send</button>
     </div>
-    <label id="tnc-kiss-back-row"><input type="checkbox" id="tnc-enter-kiss" checked /> Put the TNC back into KISS mode when the port is closed</label>
+    <label id="tnc-kiss-back-row"><input type="checkbox" id="tnc-enter-kiss" /> Put the TNC back into KISS mode when the port is closed <span style="color:var(--muted)">(off = TNC stays at cmd:, mailbox live)</span></label>
   </div>
 </div>
 

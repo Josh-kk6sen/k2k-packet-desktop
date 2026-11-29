@@ -214,7 +214,9 @@ function appendStreamed(text) {
 async function doClosePort() {
   if (!isOpen) return;
   const back = el("tnc-enter-kiss");
-  const enterKiss = !back || back.checked;
+  // Off by default: closing the console leaves the TNC at `cmd:`, so its PBBS,
+  // KA-Node and beacons keep working over RF. Opting in is the exception.
+  const enterKiss = !!(back && back.checked);
   setBusy(true);
   try {
     const msg = await invoke("tnc_console_close", { enterKiss: enterKiss });
