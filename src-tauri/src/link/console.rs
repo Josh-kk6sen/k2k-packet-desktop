@@ -177,8 +177,7 @@ impl StreamFilter {
         // banner or monitor frame lands on its own line the way a terminal
         // redrawing at the prompt would show it.
         for part in split_prompt(&line) {
-            if part.trim() == "cmd:"
-                && self.last_emitted.as_deref().map(str::trim) == Some("cmd:")
+            if part.trim() == "cmd:" && self.last_emitted.as_deref().map(str::trim) == Some("cmd:")
             {
                 continue;
             }

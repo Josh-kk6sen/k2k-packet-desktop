@@ -173,7 +173,6 @@ pub(crate) async fn on_agw_connected(
                     c.info.sessions[*t].state == session::Ax25ConnState::Disconnected
                         && !c
                             .bbs
-
                             .server_sessions
                             .iter()
                             .flatten()
@@ -233,7 +232,8 @@ pub(crate) async fn on_agw_connected(
             ));
             c.refresh_bbs_setup(app_handle);
         }
-        let busy = c.bbs.server_sessions.iter().flatten().count() >= crate::bbs_link::MAX_BBS_SESSIONS;
+        let busy =
+            c.bbs.server_sessions.iter().flatten().count() >= crate::bbs_link::MAX_BBS_SESSIONS;
         if busy {
             // No capacity — tell Direwolf to drop the link
             log_line(&format!(
@@ -246,7 +246,12 @@ pub(crate) async fn on_agw_connected(
             let _ = send_agw_frame(&mut c, &d).await;
             return;
         }
-        let free = c.bbs.server_sessions.iter().position(|s| s.is_none()).unwrap();
+        let free = c
+            .bbs
+            .server_sessions
+            .iter()
+            .position(|s| s.is_none())
+            .unwrap();
         log_line(&format!(
             "Message board: {} connected to board callsign ({} of {} users)",
             remote,
@@ -1065,7 +1070,6 @@ pub async fn agw_disconnect_impl(
     if let session::SessionLoc::Server(i) = loc {
         let tab_no = c
             .bbs
-
             .server_sessions
             .get(i)
             .and_then(|o| o.as_ref())

@@ -1857,7 +1857,12 @@ async fn route_server_frame(
         // Room — create the Server-role session in state 0; the kernel
         // accept (A4) sends UA, records heard, and queues either the board
         // banner + prompt or the chat tab's connected event.
-        let free = c.bbs.server_sessions.iter().position(|s| s.is_none()).unwrap();
+        let free = c
+            .bbs
+            .server_sessions
+            .iter()
+            .position(|s| s.is_none())
+            .unwrap();
         let digi_calls: Vec<String> = digis
             .iter()
             .map(|(d, s, _)| ax25::fmt_call(d, *s))
@@ -2481,7 +2486,9 @@ impl DeferredOps {
                         }
                         // Server sessions: the handle lives on the session.
                         SessionLoc::Server(i) => {
-                            if let Some(s) = c.bbs.server_sessions.get_mut(i).and_then(|o| o.as_mut()) {
+                            if let Some(s) =
+                                c.bbs.server_sessions.get_mut(i).and_then(|o| o.as_mut())
+                            {
                                 s.keepalive_handle = Some(handle);
                             }
                         }

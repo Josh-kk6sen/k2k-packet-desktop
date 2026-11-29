@@ -406,7 +406,10 @@ fn by_id_ports() -> Vec<(String, String)> {
         .flatten()
         .filter_map(|e| {
             let path = e.path();
-            by_id_entry(path.to_string_lossy().as_ref(), std::fs::read_link(&path).ok())
+            by_id_entry(
+                path.to_string_lossy().as_ref(),
+                std::fs::read_link(&path).ok(),
+            )
         })
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
