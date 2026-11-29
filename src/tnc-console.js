@@ -111,6 +111,234 @@ function confirmOpen(state) {
   });
 }
 
+// ── Window geometry: drag, resize, expand ─────────────────────────────
+//
+// The console is its own little window. The header drags it, the eight edge
+// bands resize it, and the button beside the × expands it to the whole app page
+// (viewport, not OS fullscreen — the app keeps its own chrome). The rectangle is
+// saved in settings so a resized or expanded console comes back the same way.
+const GEO_MIN_W = 480;
+const GEO_MIN_H = 300;
+const GEO_DEFAULT_W = 1040;
+let geom = null; // {x, y, w, h, maximized} — null until the user moves/resizes
+let geomSaveTimer = null;
+
+function dialogEl() {
+  return el("tnc-dialog");
+}
+
+function currentRect() {
+  const d = dialogEl();
+  if (!d) return { x: 0, y: 0, w: GEO_DEFAULT_W, h: 400 };
+  const r = d.getBoundingClientRect();
+  return { x: r.left, y: r.top, w: r.width, h: r.height };
+}
+
+// Never smaller than the minimums, never larger than the page, and always leave
+// a header's worth of the window grabbable so it cannot be dragged out of reach.
+function clampRect(r) {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const w = Math.max(GEO_MIN_W, Math.min(Math.round(r.w), vw));
+  const h = Math.max(GEO_MIN_H, Math.min(Math.round(r.h), vh));
+  const x = Math.max(0, Math.min(Math.round(r.x), Math.max(0, vw - 140)));
+  const y = Math.max(0, Math.min(Math.round(r.y), Math.max(0, vh - 44)));
+  return { x: x, y: y, w: w, h: h };
+}
+
+function applyGeom() {
+  const d = dialogEl();
+  if (!d) return;
+  const maxed = !!(geom && geom.maximized);
+  d.classList.toggle("tnc-maxed", maxed);
+  d.classList.toggle("tnc-fixed", !!geom && !maxed);
+  const maxBtn = el("tnc-max-btn");
+  const glyph = el("tnc-max-glyph");
+  if (maxBtn) maxBtn.title = maxed ? "Restore previous size" : "Expand to fill the window";
+  if (glyph) {
+    // Outward corners = expand; inward corners = restore.
+    glyph.setAttribute("d", maxed
+      ? "M1 5h4V1M13 5H9V1M1 9h4v4M13 9H9v4"
+      : "M5 1H1v4M9 1h4v4M5 13H1V9M9 13h4V9");
+  }
+  if (!geom || maxed) {
+    // Maximized is pure CSS (fills the page); leave no stale inline box behind
+    // so restoring falls back to the saved rectangle below.
+    if (!geom) {
+      d.style.left = d.style.top = d.style.width = d.style.height = "";
+    }
+    if (maxed) {
+      d.style.left = d.style.top = d.style.width = d.style.height = "";
+    }
+    return;
+  }
+  const r = clampRect(geom);
+  geom.x = r.x;
+  geom.y = r.y;
+  geom.w = r.w;
+  geom.h = r.h;
+  d.style.left = r.x + "px";
+  d.style.top = r.y + "px";
+  d.style.width = r.w + "px";
+  d.style.height = r.h + "px";
+}
+
+function toggleExpand() {
+  const d = dialogEl();
+  if (!d) return;
+  if (!geom) geom = { x: 0, y: 0, w: GEO_DEFAULT_W, h: 400, maximized: false };
+  if (!d.classList.contains("tnc-maxed") && !d.classList.contains("tnc-fixed")) {
+    // First expand: remember the rectangle it is actually occupying now.
+    const r = currentRect();
+    geom.x = r.x;
+    geom.y = r.y;
+    geom.w = r.w;
+    geom.h = r.h;
+  }
+  geom.maximized = !geom.maximized;
+  applyGeom();
+  saveGeom();
+  const out = el("tnc-output");
+  if (out) out.scrollTop = out.scrollHeight;
+  const input = el("tnc-input");
+  if (input && isOpen) input.focus();
+}
+
+// One mouse-drag helper for both moving and resizing: window-level listeners so
+// the pointer can leave the dialog mid-drag without dropping the grab.
+function startMouseDrag(e, onMove, onEnd) {
+  if (e.button !== 0) return false;
+  e.preventDefault();
+  const move = function (ev) { onMove(ev); };
+  const up = function () {
+    window.removeEventListener("mousemove", move);
+    window.removeEventListener("mouseup", up);
+    document.body.classList.remove("tnc-dragging");
+    if (onEnd) onEnd();
+  };
+  window.addEventListener("mousemove", move);
+  window.addEventListener("mouseup", up);
+  document.body.classList.add("tnc-dragging");
+  return true;
+}
+
+function wireResize(d) {
+  d.querySelectorAll(".tnc-rz").forEach(function (handle) {
+    handle.addEventListener("mousedown", function (e) {
+      const dir = handle.getAttribute("data-dir") || "";
+      const start = currentRect();
+      const fromX = e.clientX;
+      const fromY = e.clientY;
+      if (geom && geom.maximized) return;
+      const began = startMouseDrag(e, function (ev) {
+        const dx = ev.clientX - fromX;
+        const dy = ev.clientY - fromY;
+        let x = start.x;
+        let y = start.y;
+        let w = start.w;
+        let h = start.h;
+        if (dir.indexOf("e") !== -1) w = start.w + dx;
+        if (dir.indexOf("s") !== -1) h = start.h + dy;
+        if (dir.indexOf("w") !== -1) { w = start.w - dx; x = start.x + dx; }
+        if (dir.indexOf("n") !== -1) { h = start.h - dy; y = start.y + dy; }
+        // Clamp on the size, but keep the opposite edge pinned: pushing an edge
+        // past the minimum must stop it, not slide the whole window.
+        if (w < GEO_MIN_W) {
+          if (dir.indexOf("w") !== -1) x = start.x + start.w - GEO_MIN_W;
+          w = GEO_MIN_W;
+        }
+        if (h < GEO_MIN_H) {
+          if (dir.indexOf("n") !== -1) y = start.y + start.h - GEO_MIN_H;
+          h = GEO_MIN_H;
+        }
+        const r = clampRect({ x: x, y: y, w: w, h: h });
+        geom = { x: r.x, y: r.y, w: r.w, h: r.h, maximized: false };
+        applyGeom();
+      }, saveGeom);
+      if (began) {
+        d.classList.add("tnc-fixed");
+        d.classList.remove("tnc-maxed");
+      }
+    });
+  });
+}
+
+function wireDrag(d) {
+  const header = d.querySelector("h2");
+  if (!header) return;
+  header.addEventListener("mousedown", function (e) {
+    if (e.target.closest("button")) return; // × and expand keep their own job
+    if (geom && geom.maximized) return;
+    const start = currentRect();
+    const fromX = e.clientX;
+    const fromY = e.clientY;
+    d.classList.add("tnc-fixed");
+    startMouseDrag(e, function (ev) {
+      const r = clampRect({
+        x: start.x + (ev.clientX - fromX),
+        y: start.y + (ev.clientY - fromY),
+        w: start.w,
+        h: start.h,
+      });
+      geom = { x: r.x, y: r.y, w: r.w, h: r.h, maximized: false };
+      applyGeom();
+    }, saveGeom);
+  });
+  // Double-clicking the header is the usual window gesture for expand/restore.
+  header.addEventListener("dblclick", function (e) {
+    if (e.target.closest("button")) return;
+    toggleExpand();
+  });
+}
+
+// One settings write per gesture, not one per mousemove.
+function saveGeom() {
+  if (!geom) return;
+  clearTimeout(geomSaveTimer);
+  geomSaveTimer = setTimeout(async function () {
+    const g = geom;
+    if (!g) return;
+    try {
+      const saved = await invoke("load_settings");
+      const base = (saved && typeof saved === "object" && Object.keys(saved).length) ? saved : {};
+      base.tncConsoleGeom = {
+        x: Math.round(g.x),
+        y: Math.round(g.y),
+        w: Math.round(g.w),
+        h: Math.round(g.h),
+        maximized: !!g.maximized,
+      };
+      await invoke("save_settings", { settings: base });
+    } catch (e) {
+      // Geometry is a convenience. Never break the console over it.
+    }
+  }, 250);
+}
+
+async function loadGeom() {
+  geom = null;
+  try {
+    const s = await invoke("load_settings");
+    const g = s && s.tncConsoleGeom;
+    if (g && typeof g === "object") {
+      const w = Number(g.w);
+      const h = Number(g.h);
+      if (w >= GEO_MIN_W && h >= GEO_MIN_H) {
+        geom = {
+          x: Number(g.x) || 0,
+          y: Number(g.y) || 0,
+          w: w,
+          h: h,
+          maximized: !!g.maximized,
+        };
+      }
+    }
+  } catch (e) {
+    geom = null;
+  }
+  applyGeom();
+}
+
 async function doOpen() {
   const { device, baud } = currentTarget();
   const label = el("tnc-device-label");
@@ -249,6 +477,9 @@ function wire() {
     if (!ov) return;
     opening = true;
     try {
+    // Restore where the user last left the window before it becomes visible, so
+    // it opens at its saved size instead of jumping from the default.
+    await loadGeom();
     ov.classList.add("open");
     const out = el("tnc-output");
     if (out) out.innerHTML = "";
@@ -280,6 +511,22 @@ function wire() {
 
   const sendBtn = el("tnc-send");
   if (sendBtn) sendBtn.addEventListener("click", doSend);
+
+  // Window chrome: expand/restore button, header drag, edge resize bands.
+  const d = dialogEl();
+  if (d) {
+    const maxBtn = el("tnc-max-btn");
+    if (maxBtn) maxBtn.addEventListener("click", function (e) {
+      e.preventDefault();
+      toggleExpand();
+    });
+    wireDrag(d);
+    wireResize(d);
+  }
+  window.addEventListener("resize", function () {
+    // The page shrank: pull the window back inside it (maximized follows CSS).
+    if (geom && !geom.maximized) applyGeom();
+  });
 
   // Before Framework 3 this module read the reply out of the send call, so
   // anything asynchronous (a `C` banner, monitor text, a mailbox prompt) only

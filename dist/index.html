@@ -101,8 +101,8 @@ if(!window.__TAURI_INTERNALS__ && /[?&]preview\b/.test(location.search)){
   }
 }
 </script>
-  <script type="module" crossorigin src="/assets/index-CZgqCyY_.js"></script>
-  <link rel="stylesheet" crossorigin href="/assets/index-BLkDArZ6.css">
+  <script type="module" crossorigin src="/assets/index-Cflf5YNC.js"></script>
+  <link rel="stylesheet" crossorigin href="/assets/index-C1GtcAsc.css">
 </head>
 <body>
 <div id="app">
@@ -501,13 +501,21 @@ if(!window.__TAURI_INTERNALS__ && /[?&]preview\b/.test(location.search)){
     </div>
   </div>
   <div id="tnc-dialog">
-    <h2>TNC Console<span id="tnc-device-label">—</span><button class="close-s" id="tnc-close-btn">&#10005;</button></h2>
+    <h2>TNC Console<span id="tnc-device-label">—</span><button class="close-s" id="tnc-max-btn" title="Expand to fill the window"><svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path id="tnc-max-glyph" d="M5 1H1v4M9 1h4v4M5 13H1V9M9 13h4V9"/></svg></button><button class="close-s" id="tnc-close-btn">&#10005;</button></h2>
     <div id="tnc-output" spellcheck="false"></div>
     <div id="tnc-input-row">
       <input id="tnc-input" placeholder="Type a TNC command" spellcheck="false" autocomplete="off" />
       <button id="tnc-send">Send</button>
     </div>
     <label id="tnc-kiss-back-row"><input type="checkbox" id="tnc-enter-kiss" /> Put the TNC back into KISS mode when the port is closed <span style="color:var(--muted)">(off = TNC stays at cmd:, mailbox live)</span></label>
+    <div class="tnc-rz" data-dir="n"></div>
+    <div class="tnc-rz" data-dir="s"></div>
+    <div class="tnc-rz" data-dir="e"></div>
+    <div class="tnc-rz" data-dir="w"></div>
+    <div class="tnc-rz" data-dir="ne"></div>
+    <div class="tnc-rz" data-dir="nw"></div>
+    <div class="tnc-rz" data-dir="se"></div>
+    <div class="tnc-rz" data-dir="sw"></div>
   </div>
 </div>
 

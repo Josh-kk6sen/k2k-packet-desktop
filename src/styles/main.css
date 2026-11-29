@@ -567,9 +567,33 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); color: var(-
 #pbbs-send{background:var(--green);color:#000;border:none;border-radius:6px;padding:8px 16px;font-weight:600;font-size:0.87em;cursor:pointer;white-space:nowrap}
 #pbbs-send:hover{background:var(--green-dim)}
 /* ── TNC command console (serial TNCs) ── */
-#tnc-dialog{background:var(--surface);border:1px solid var(--border);border-radius:12px;width:1040px;max-width:96vw;max-height:92vh;display:flex;flex-direction:column;box-shadow:0 8px 32px rgba(0,0,0,0.4);padding:16px 20px;box-sizing:border-box}
+#tnc-dialog{background:var(--surface);border:1px solid var(--border);border-radius:12px;width:1040px;max-width:96vw;max-height:92vh;display:flex;flex-direction:column;box-shadow:0 8px 32px rgba(0,0,0,0.4);padding:16px 20px;box-sizing:border-box;position:relative}
+/* Resized / moved: the dialog owns its own rectangle, so the overlay stops
+   centring it and its geometry caps have to go or dragging would be ignored. */
+#tnc-dialog.tnc-fixed{position:fixed;max-width:none;max-height:none}
+#tnc-dialog.tnc-fixed #tnc-output{min-height:0;max-height:none}
+/* Expanded: covers the app webpage (viewport), not OS fullscreen. */
+#tnc-dialog.tnc-maxed{position:fixed;left:0;top:0;width:100%;height:100%;max-width:none;max-height:none;border-radius:0;border:none}
+#tnc-dialog.tnc-maxed #tnc-output{min-height:0;max-height:none}
+#tnc-dialog.tnc-maxed .tnc-rz{display:none}
+/* Header doubles as the drag handle. */
+#tnc-dialog h2{cursor:move;user-select:none}
+#tnc-dialog.tnc-maxed h2{cursor:default}
+/* Resize bands: 7px inside each edge, 12px corners. */
+#tnc-dialog .tnc-rz{position:absolute;z-index:5}
+#tnc-dialog .tnc-rz[data-dir="n"]{top:-3px;left:10px;right:10px;height:7px;cursor:n-resize}
+#tnc-dialog .tnc-rz[data-dir="s"]{bottom:-3px;left:10px;right:10px;height:7px;cursor:s-resize}
+#tnc-dialog .tnc-rz[data-dir="e"]{right:-3px;top:10px;bottom:10px;width:7px;cursor:e-resize}
+#tnc-dialog .tnc-rz[data-dir="w"]{left:-3px;top:10px;bottom:10px;width:7px;cursor:w-resize}
+#tnc-dialog .tnc-rz[data-dir="ne"]{top:-3px;right:-3px;width:13px;height:13px;cursor:ne-resize}
+#tnc-dialog .tnc-rz[data-dir="nw"]{top:-3px;left:-3px;width:13px;height:13px;cursor:nw-resize}
+#tnc-dialog .tnc-rz[data-dir="se"]{bottom:-3px;right:-3px;width:13px;height:13px;cursor:se-resize}
+#tnc-dialog .tnc-rz[data-dir="sw"]{bottom:-3px;left:-3px;width:13px;height:13px;cursor:sw-resize}
 #tnc-dialog h2{margin:0 0 8px;font-size:inherit;font-weight:600;display:flex;align-items:center;gap:8px}
 #tnc-dialog h2 .close-s{border:none;color:var(--text2);font-size:20px;cursor:pointer;padding:0 4px;background:none;margin-left:10px}
+#tnc-dialog h2 .close-s:hover{color:var(--text)}
+#tnc-max-btn{display:flex;align-items:center;justify-content:center;width:24px;height:24px}
+body.tnc-dragging{user-select:none;-webkit-user-select:none}
 #tnc-device-label{font-family:var(--mono);font-size:0.82em;color:var(--green);font-weight:400;margin-left:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #tnc-output{user-select:text;-webkit-user-select:text;cursor:text;flex:1;min-height:460px;max-height:64vh;overflow-y:auto;background:var(--elevated);border:1px solid var(--border);border-radius:6px;color:var(--green);padding:10px;font-size:0.87em;font-family:var(--mono);white-space:pre-wrap;line-height:1.45;box-sizing:border-box}
 #tnc-output .tnc-typed{color:var(--text)}

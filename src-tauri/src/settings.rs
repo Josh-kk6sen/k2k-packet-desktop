@@ -36,6 +36,21 @@ pub struct UnprotoThemeColors {
     pub connrx: Option<String>, // connected-mode received payload text (--msg-rx)
 }
 
+/// Saved geometry of the TNC console window (the `>_` dialog): where the user
+/// last left it, so a resized or expanded console comes back the same way.
+/// Stored in settings rather than a separate file — it is one small object and
+/// the merge-save path already carries it.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TncConsoleGeom {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppSettings {
@@ -101,6 +116,8 @@ pub struct AppSettings {
     pub sound_volume: u32,     // 0–100
     // ── Top-bar endpoint badge ──
     pub show_endpoint_badge: bool, // protocol + serial port / ip:port next to Connect
+    // ── TNC console window geometry (resized / expanded state) ──
+    pub tnc_console_geom: Option<TncConsoleGeom>,
 }
 
 impl Default for AppSettings {
@@ -159,6 +176,7 @@ impl Default for AppSettings {
             sound_bell: "double".to_string(),
             sound_volume: 70,
             show_endpoint_badge: true,
+            tnc_console_geom: None,
         }
     }
 }
