@@ -10,6 +10,14 @@ use crate::kernel::{ax25, output::KernelOutput, session};
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
 
+/// How long a TCP dial to a TNC may take before it is reported as no answer.
+///
+/// Without this the OS SYN-retry budget applies (~2 minutes on Linux), which
+/// blocks the auto-connect supervisor and leaves the UI on "Disconnected" with
+/// no reason given. Five seconds matches the supervisor's retry cadence, so a
+/// silent host costs one poll interval instead of two minutes.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Turn a TCP connect failure into a sentence a non-networking user can act on.
 ///
 /// Always names the address and the protocol that was attempted, keeps the OS
@@ -90,9 +98,23 @@ pub async fn open_tcp_io(
     ),
     String,
 > {
-    let stream = TcpStream::connect(addr).await.map_err(|e| {
-        tnc_connect_message(addr, protocol, e.kind(), e.raw_os_error(), &e.to_string())
-    })?;
+    // The dial must not inherit the OS SYN-retry budget: a blackholed host
+    // (wrong IP, firewall dropping packets, TNC powered off behind a switch)
+    // leaves `connect` hanging for ~2 minutes, and the auto-connect supervisor
+    // cannot re-try until it returns — the UI sits on "Disconnected" with no
+    // explanation. Bound it to the same order as the retry cadence instead.
+    let stream = match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
+        Ok(r) => r.map_err(|e| {
+            tnc_connect_message(addr, protocol, e.kind(), e.raw_os_error(), &e.to_string())
+        })?,
+        Err(_) => {
+            return Err(format!(
+                "No answer from {addr} ({protocol}) within {} s — the TNC may be off, on a \
+                 different IP, or blocked by a firewall.",
+                CONNECT_TIMEOUT.as_secs()
+            ))
+        }
+    };
     // Configure TCP keepalive so dead links are detected in ~25 seconds
     // instead of the OS default of 2 hours.
     session::configure_keepalive(&stream);

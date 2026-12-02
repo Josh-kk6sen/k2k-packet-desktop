@@ -95,7 +95,10 @@ export function adoptFromList(list, target) {
   // Live AX.25 sessions the backend is holding (e.g. a board user mid-call)
   // are part of the app's status too, so name them rather than showing an
   // empty tab bar.
-  (live.state.tabs || []).forEach((t2) => {
+  // The snapshot's connection entries carry `tabs` at the top level (see
+  // connections_json); `state.tabs` does not exist and threw here, aborting
+  // every adopt that had a live session.
+  (live.tabs || []).forEach((t2) => {
     tabMsg(state.activeTab, "sys", `C${(t2.tab || 0) + 1} is already ${t2.state} with ${t2.remote || "?"}`);
   });
   return true;

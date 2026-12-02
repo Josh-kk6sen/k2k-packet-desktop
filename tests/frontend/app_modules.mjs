@@ -76,6 +76,9 @@ if (!label.textContent.includes("KK6SEN-7")) failures.push(`tab label = "${label
 
 // ── 5. unproto ingest + header rendering ──
 unproto.ingestUnproto("KK6SEN", "BEACON", "test payload", "12:34:56", "UI-", "radio: fm KK6SEN to BEACON via KBETH,KELSO ctl UI pid F0", null, false);
+// Rendering is coalesced to one pass per animation frame (a burst of frames
+// must not rebuild the pane once per frame), so give the scheduler its frame.
+await new Promise((r) => nodeSetTimeout(r, 40));
 const entries = document.querySelectorAll("#unproto-data .u-entry");
 if (entries.length !== 1) failures.push(`unproto entries = ${entries.length}`);
 const hdr = document.querySelector("#unproto-data .u-header");

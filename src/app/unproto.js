@@ -22,7 +22,39 @@ export function ingestUnproto(src, dst, payload, ts, frameType, radioHeader, raw
     while (state.rawKissEntries.length > max) state.rawKissEntries.shift();
     renderTab(state.activeTab);
   }
-  renderUnproto();
+  scheduleRenderUnproto();
+}
+
+// ── Coalesced monitor render ─────────────────────────────────────────────
+// Every arriving frame used to rebuild the whole pane synchronously: clear
+// the container and re-create every row (up to maxLines = 500). That is
+// quadratic in the number of frames, and it is what made a `--web` page take
+// ~10 s to open: the server replays its recent event buffer to a new tab, so
+// ~400 frames each triggered a full rebuild. Coalesce instead — mark dirty
+// and rebuild once on the next animation frame, which renders a burst of any
+// size for the cost of one pass. `renderUnproto()` stays synchronous for
+// callers that need the DOM updated before they continue (settings changes,
+// clear, tests).
+let renderQueued = false;
+
+export function scheduleRenderUnproto() {
+  if (renderQueued) return;
+  renderQueued = true;
+  const flush = () => {
+    if (!renderQueued) return;
+    renderQueued = false;
+    renderUnproto();
+  };
+  // rAF gives a paint-aligned render, but it is suspended for hidden tabs, so
+  // a tab opened in the background (or a headless browser) would never render.
+  // Race it against a short timer and let whichever fires first do the pass.
+  const timer = setTimeout(flush, 32);
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => {
+      clearTimeout(timer);
+      flush();
+    });
+  }
 }
 
 // ── Clickable digi paths (unproto pane) ────────────────────────────────
@@ -155,6 +187,7 @@ export function unprotoHeaderHtml(entry) {
 }
 
 export function renderUnproto() {
+  renderQueued = false;   // this pass covers anything the scheduler had pending
   unprotoData.innerHTML = "";
   state.unprotoCount = 0;
   // Pre-pass: with dedup on, merge every duplicate copy's path knowledge into
