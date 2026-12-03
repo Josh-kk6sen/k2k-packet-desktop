@@ -776,7 +776,18 @@ mod surface_tests {
         let web_src = include_str!("../web.rs");
         let mut web: BTreeSet<&str> = BTreeSet::new();
         for line in web_src.lines() {
-            let l = line.trim();
+            let mut l = line.trim();
+            // Table rows are shaped `linked "name" => …` (also `plain`/`sync`,
+            // any spacing); the few hand-written arms start with the quote.
+            for kw in ["linked", "plain", "sync"] {
+                if let Some(rest) = l.strip_prefix(kw) {
+                    let rest = rest.trim_start();
+                    if rest.starts_with('"') {
+                        l = rest;
+                        break;
+                    }
+                }
+            }
             if let Some(rest) = l.strip_prefix('"') {
                 if let Some(name) = rest.split('"').next() {
                     if rest.contains("=>")

@@ -377,256 +377,111 @@ async fn invoke(AxState(ctx): AxState<Ctx>, body: String) -> Response {
     }
 }
 
+/// One compact table for the headless dispatcher.
+///
+/// Each `_impl` body is called with the same shape its `#[tauri::command]`
+/// wrapper uses, so the command name and its argument names appear once here
+/// and once in `commands/mod.rs` (the wrappers) — the 200-line hand-written
+/// match this replaced repeated `.await`/`out.clone()`/`.map(...)` plumbing on
+/// every arm, which is where a wrong key or a forgotten map hides.
+///
+/// Entry shapes:
+///   * `linked "name" => path(args) => map;` — the impl takes
+///     `(state, out, …args)` and is awaited (commands that touch a transport).
+///   * `plain  "name" => path(args) => map;` — takes `(…args)` and is awaited.
+///   * `sync   "name" => path(args) => map;` — takes `(…args)`, no await.
+/// `extras { … }` holds the handful of arms whose value is not a plain
+/// `impl(...).await.map(...)`.
+macro_rules! dispatch_table {
+    (
+        $cmd:expr, $a:expr, $st:expr, $out:expr;
+        extras { $( $ename:literal => $ebody:expr ),* $(,)? }
+        $(
+            linked $ln:literal => $lf:path => ( $( $la:ident ),* ) => $lm:expr ;
+        )*
+        $(
+            plain $pn:literal => $pf:path => ( $( $pa:ident ),* ) => $pm:expr ;
+        )*
+        $(
+            sync $sn:literal => $sf:path => ( $( $sa:ident ),* ) => $sm:expr ;
+        )*
+    ) => {
+        match $cmd {
+            $( $ename => $ebody, )*
+            $( $ln => $lf($st, $out.clone() $(, arg($a, stringify!($la))? )*).await.map($lm), )*
+            $( $pn => $pf( $( arg($a, stringify!($pa))? ),* ).await.map($pm), )*
+            $( $sn => $sf( $( arg($a, stringify!($sa))? ),* ).map($sm), )*
+            other => Err(format!("Unknown command: {other}")),
+        }
+    };
+}
+
 async fn dispatch(ctx: &Ctx, cmd: &str, a: &Value) -> Result<Value, String> {
     let st = &ctx.state;
     let out = &ctx.out;
-    let r: Result<Value, String> = match cmd {
+    dispatch_table!(cmd, a, st, out;
+        extras {
+            // Status for a page that opened after the backend dialled.
+            "connection_snapshot" => crate::commands::connection_snapshot_impl(st).await,
+            "tnc_console_status" => Ok(crate::link::console::status().await.into()),
+            "pbbs_users" => crate::commands::pbbs_users_impl(st).await.map(val),
+            // No window in this mode: report success without letting a browser
+            // write window geometry that belongs to the desktop session.
+            "save_window_state" => Ok(Value::Null),
+            // The browser cannot open a folder on the server; the client opens
+            // /api/logs instead (see src/transport.js).
+            "open_log_dir" => Err(format!(
+                "Logs live on the server: {}",
+                crate::LOG_DIR
+                    .get()
+                    .map(|d| d.display().to_string())
+                    .unwrap_or_default()
+            )),
+            "web_info" => Ok(json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "mode": "web",
+                "dataDir": crate::storage::data_base_static().display().to_string(),
+            })),
+        }
         // ── connection control ──
-        "kiss_connect" => crate::commands::kiss_connect_impl(
-            st,
-            out.clone(),
-            arg(a, "id")?,
-            arg(a, "label")?,
-            arg(a, "host")?,
-            arg(a, "port")?,
-            arg(a, "callsign")?,
-            arg(a, "ssid")?,
-        )
-        .await
-        .map(|_| Value::Null),
-        "disconnect_link" => crate::commands::disconnect_link_impl(st, out.clone())
-            .await
-            .map(|r| serde_json::to_value(r).unwrap_or(Value::Null)),
-        "agw_connect" => crate::commands::agw_connect_impl(
-            st,
-            out.clone(),
-            arg(a, "id")?,
-            arg(a, "label")?,
-            arg(a, "host")?,
-            arg(a, "port")?,
-            arg(a, "callsign")?,
-            arg(a, "ssid")?,
-        )
-        .await
-        .map(|_| Value::Null),
-        "connect_to_server" => crate::commands::connect_to_server_impl(
-            st,
-            out.clone(),
-            arg(a, "id")?,
-            arg(a, "label")?,
-            arg(a, "host")?,
-            arg(a, "port")?,
-            arg(a, "callsign")?,
-            arg(a, "ssid")?,
-            arg(a, "protocol")?,
-        )
-        .await
-        .map(|_| Value::Null),
-        // Status for a page that opened after the backend dialled.
-        "connection_snapshot" => crate::commands::connection_snapshot_impl(st).await,
-
+        linked "kiss_connect" => crate::commands::kiss_connect_impl => (id, label, host, port, callsign, ssid) => |_| Value::Null;
+        linked "disconnect_link" => crate::commands::disconnect_link_impl => () => |r| serde_json::to_value(r).unwrap_or(Value::Null);
+        linked "agw_connect" => crate::commands::agw_connect_impl => (id, label, host, port, callsign, ssid) => |_| Value::Null;
+        linked "connect_to_server" => crate::commands::connect_to_server_impl => (id, label, host, port, callsign, ssid, protocol) => |_| Value::Null;
         // ── serial KISS (local hardware TNC) ──
-        "connect_serial" => crate::commands::serial_connect_impl(
-            st,
-            out.clone(),
-            arg(a, "id")?,
-            arg(a, "label")?,
-            arg(a, "device")?,
-            arg(a, "baud")?,
-            arg(a, "callsign")?,
-            arg(a, "ssid")?,
-            arg(a, "enter_kiss")?,
-        )
-        .await
-        .map(|_| Value::Null),
-        "list_serial_ports" => crate::commands::list_serial_ports_impl().map(Value::from),
-        "tnc_console_open" => crate::commands::tnc_console_open_impl(
-            st,
-            out.clone(),
-            arg(a, "device")?,
-            arg(a, "baud")?,
-        )
-        .await
-        .map(Value::from),
-        "tnc_console_send" => crate::commands::tnc_console_send_impl(arg(a, "line")?)
-            .await
-            .map(Value::from),
-        "tnc_console_ctrl_c" => crate::commands::tnc_console_ctrl_c_impl()
-            .await
-            .map(|_| Value::Null),
-        "tnc_console_close" => crate::commands::tnc_console_close_impl(arg(a, "enter_kiss")?)
-            .await
-            .map(Value::from),
-        "tnc_console_status" => Ok(crate::link::console::status().await.into()),
-
+        linked "connect_serial" => crate::commands::serial_connect_impl => (id, label, device, baud, callsign, ssid, enter_kiss) => |_| Value::Null;
+        linked "tnc_console_open" => crate::commands::tnc_console_open_impl => (device, baud) => Value::from;
+        linked "ax25_connect" => crate::commands::ax25_connect_impl => (conn_id, tab, remote, remote_ssid, via) => |_| Value::Null;
+        linked "agw_ax25_connect" => crate::commands::agw_ax25_connect_impl => (conn_id, tab, remote, remote_ssid, via) => |_| Value::Null;
+        linked "connect_session" => crate::commands::connect_session_impl => (conn_id, tab, remote, remote_ssid, via) => |_| Value::Null;
+        linked "ax25_send_iframe" => crate::commands::ax25_send_iframe_impl => (conn_id, tab, text) => |_| Value::Null;
         // ── connected-mode sessions ──
-        "ax25_connect" => crate::commands::ax25_connect_impl(
-            st,
-            out.clone(),
-            arg(a, "conn_id")?,
-            arg(a, "tab")?,
-            arg(a, "remote")?,
-            arg(a, "remote_ssid")?,
-            arg(a, "via")?,
-        )
-        .await
-        .map(|_| Value::Null),
-        "agw_ax25_connect" => crate::commands::agw_ax25_connect_impl(
-            st,
-            out.clone(),
-            arg(a, "conn_id")?,
-            arg(a, "tab")?,
-            arg(a, "remote")?,
-            arg(a, "remote_ssid")?,
-            arg(a, "via")?,
-        )
-        .await
-        .map(|_| Value::Null),
-        "connect_session" => crate::commands::connect_session_impl(
-            st,
-            out.clone(),
-            arg(a, "conn_id")?,
-            arg(a, "tab")?,
-            arg(a, "remote")?,
-            arg(a, "remote_ssid")?,
-            arg(a, "via")?,
-        )
-        .await
-        .map(|_| Value::Null),
-        "ax25_send_iframe" => crate::commands::ax25_send_iframe_impl(
-            st,
-            out.clone(),
-            arg(a, "conn_id")?,
-            arg(a, "tab")?,
-            arg(a, "text")?,
-        )
-        .await
-        .map(|_| Value::Null),
-        "agw_send_data" => crate::commands::agw_send_data_impl(
-            st,
-            out.clone(),
-            arg(a, "conn_id")?,
-            arg(a, "tab")?,
-            arg(a, "text")?,
-        )
-        .await
-        .map(|_| Value::Null),
-        "send_connected_data" => crate::commands::send_connected_data_impl(
-            st,
-            out.clone(),
-            arg(a, "conn_id")?,
-            arg(a, "tab")?,
-            arg(a, "text")?,
-        )
-        .await
-        .map(|_| Value::Null),
-        "ax25_disconnect" => crate::commands::ax25_disconnect_impl(
-            st,
-            out.clone(),
-            arg(a, "conn_id")?,
-            arg(a, "tab")?,
-        )
-        .await
-        .map(|_| Value::Null),
-        "agw_disconnect" => crate::commands::agw_disconnect_impl(
-            st,
-            out.clone(),
-            arg(a, "conn_id")?,
-            arg(a, "tab")?,
-        )
-        .await
-        .map(|_| Value::Null),
-
+        linked "agw_send_data" => crate::commands::agw_send_data_impl => (conn_id, tab, text) => |_| Value::Null;
+        linked "send_connected_data" => crate::commands::send_connected_data_impl => (conn_id, tab, text) => |_| Value::Null;
+        linked "ax25_disconnect" => crate::commands::ax25_disconnect_impl => (conn_id, tab) => |_| Value::Null;
+        linked "agw_disconnect" => crate::commands::agw_disconnect_impl => (conn_id, tab) => |_| Value::Null;
+        linked "ax25_send_ui" => crate::commands::ax25_send_ui_impl => (conn_id, dest, dest_ssid, text, via) => |_| Value::Null;
+        linked "agw_send_ui" => crate::commands::agw_send_ui_impl => (conn_id, dest, dest_ssid, text, via) => |_| Value::Null;
+        linked "send_ui_frame" => crate::commands::send_ui_frame_impl => (conn_id, dest, dest_ssid, text, via) => |_| Value::Null;
+        linked "pbbs_admin_open" => crate::commands::pbbs_admin_open_impl => () => val;
         // ── unproto (UI) frames ──
-        "ax25_send_ui" => crate::commands::ax25_send_ui_impl(
-            st,
-            out.clone(),
-            arg(a, "conn_id")?,
-            arg(a, "dest")?,
-            arg(a, "dest_ssid")?,
-            arg(a, "text")?,
-            arg(a, "via")?,
-        )
-        .await
-        .map(|_| Value::Null),
-        "agw_send_ui" => crate::commands::agw_send_ui_impl(
-            st,
-            out.clone(),
-            arg(a, "conn_id")?,
-            arg(a, "dest")?,
-            arg(a, "dest_ssid")?,
-            arg(a, "text")?,
-            arg(a, "via")?,
-        )
-        .await
-        .map(|_| Value::Null),
-        "send_ui_frame" => crate::commands::send_ui_frame_impl(
-            st,
-            out.clone(),
-            arg(a, "conn_id")?,
-            arg(a, "dest")?,
-            arg(a, "dest_ssid")?,
-            arg(a, "text")?,
-            arg(a, "via")?,
-        )
-        .await
-        .map(|_| Value::Null),
-
+        linked "pbbs_admin_reset" => crate::commands::pbbs_admin_reset_impl => () => val;
+        linked "pbbs_admin_send" => crate::commands::pbbs_admin_send_impl => (line) => val;
+        plain  "tnc_console_send" => crate::commands::tnc_console_send_impl => (line) => Value::from;
         // ── message board admin console ──
-        "pbbs_admin_open" => crate::commands::pbbs_admin_open_impl(st, out.clone())
-            .await
-            .map(val),
-        "pbbs_admin_reset" => crate::commands::pbbs_admin_reset_impl(st, out.clone())
-            .await
-            .map(val),
-        "pbbs_admin_send" => {
-            crate::commands::pbbs_admin_send_impl(st, out.clone(), arg(a, "line")?)
-                .await
-                .map(val)
-        }
-        "pbbs_users" => crate::commands::pbbs_users_impl(st).await.map(val),
-
+        plain  "tnc_console_ctrl_c" => crate::commands::tnc_console_ctrl_c_impl => () => |_| Value::Null;
+        plain  "tnc_console_close" => crate::commands::tnc_console_close_impl => (enter_kiss) => Value::from;
+        plain  "save_settings" => crate::settings::save_settings => (settings) => |_| Value::Null;
         // ── settings / history / logs ──
-        "save_settings" => crate::settings::save_settings(arg(a, "settings")?)
-            .await
-            .map(|_| Value::Null),
-        "load_settings" => crate::settings::load_settings().await.map(val),
-        "reset_settings" => crate::settings::reset_settings().await.map(|_| Value::Null),
-        // No window in this mode: report success without letting a browser
-        // write window geometry that belongs to the desktop session.
-        "save_window_state" => Ok(Value::Null),
-        "save_history" => {
-            crate::history::save_history(arg(a, "key")?, arg(a, "value")?, arg(a, "max")?)
-                .map(|_| Value::Null)
-        }
-        "load_history" => crate::history::load_history(arg(a, "key")?).map(val),
-        "remove_history" => {
-            crate::history::remove_history(arg(a, "key")?, arg(a, "value")?).map(|_| Value::Null)
-        }
-        "clear_history" => crate::history::clear_history(arg(a, "key")?).map(|_| Value::Null),
-        "append_log" => {
-            crate::commands::append_log(arg(a, "kind")?, arg(a, "text")?).map(|_| Value::Null)
-        }
-        // The browser cannot open a folder on the server; the client opens
-        // /api/logs instead (see src/transport.js).
-        "open_log_dir" => Err(format!(
-            "Logs live on the server: {}",
-            crate::LOG_DIR
-                .get()
-                .map(|d| d.display().to_string())
-                .unwrap_or_default()
-        )),
-
-        // ── info ──
-        "web_info" => Ok(json!({
-            "version": env!("CARGO_PKG_VERSION"),
-            "mode": "web",
-            "dataDir": crate::storage::data_base_static().display().to_string(),
-        })),
-
-        other => Err(format!("Unknown command: {other}")),
-    };
-    r
+        plain  "load_settings" => crate::settings::load_settings => () => val;
+        plain  "reset_settings" => crate::settings::reset_settings => () => |_| Value::Null;
+        sync   "list_serial_ports" => crate::commands::list_serial_ports_impl => () => Value::from;
+        sync   "save_history" => crate::history::save_history => (key, value, max) => |_| Value::Null;
+        sync   "load_history" => crate::history::load_history => (key) => val;
+        sync   "remove_history" => crate::history::remove_history => (key, value) => |_| Value::Null;
+        sync   "clear_history" => crate::history::clear_history => (key) => |_| Value::Null;
+        sync   "append_log" => crate::commands::append_log => (kind, text) => |_| Value::Null;
+    )
 }
 
 #[cfg(test)]
