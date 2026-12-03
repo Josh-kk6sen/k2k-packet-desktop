@@ -454,12 +454,12 @@ async fn refuse_chat_busy(
         false,
     );
     emit_tx_frame(app_handle.as_ref(), &ua);
-    let _ = kiss::send_kiss(c, &ua).await;
+    send_frame_logged(c, &ua).await;
 
     let info = ax25::normalize_linpac_text(crate::kernel::session::CHAT_BUSY_TEXT);
     let iframe = ax25::build_iframe(src, src_ssid, dest, dest_ssid, 0, 0, &info, &via);
     emit_tx_frame(app_handle.as_ref(), &iframe);
-    let _ = kiss::send_kiss(c, &iframe).await;
+    send_frame_logged(c, &iframe).await;
 
     // Small gap so the caller's stack processes (and prints) the text before
     // the disconnect lands. No session exists to supervise the retransmission,
@@ -477,7 +477,7 @@ async fn refuse_chat_busy(
         false,
     );
     emit_tx_frame(app_handle.as_ref(), &disc);
-    let _ = kiss::send_kiss(c, &disc).await;
+    send_frame_logged(c, &disc).await;
 }
 
 /// Announce a direct-chat listener session to the UI so its C-tab lights up.
@@ -623,7 +623,7 @@ async fn route_server_frame(
                 false,
             );
             emit_tx_frame(app_handle.as_ref(), &dm_frame);
-            let _ = kiss::send_kiss(&mut c, &dm_frame).await;
+            send_frame_logged(&mut c, &dm_frame).await;
             return;
         }
 

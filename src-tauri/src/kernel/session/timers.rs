@@ -129,7 +129,7 @@ pub fn spawn_t2_timer(
         if let Some(ah_ref) = ah.as_ref() {
             emit_tx_frame(ah_ref.as_ref(), &rr_frame);
         }
-        let _ = kiss::send_kiss(&mut c, &rr_frame).await;
+        send_frame_logged(&mut c, &rr_frame).await;
     })
 }
 
@@ -352,7 +352,7 @@ pub fn spawn_recovery_timer(
                             false,
                         );
                         emit_tx_frame(app_handle.as_ref(), &dm);
-                        let _ = kiss::send_kiss(&mut c, &dm).await;
+                        send_frame_logged(&mut c, &dm).await;
                         if let Some(s) = c.session_mut(loc) {
                             s.state = Ax25ConnState::Disconnected;
                             s.pending_ns = None;

@@ -66,7 +66,7 @@ pub(crate) async fn send_one_output_chunk(
     // the monitor shows frames even if the TNC write later fails — the
     // ground truth for "the board tried to send".
     emit_tx_frame(app_handle.as_ref(), &frame);
-    let _ = kiss::send_kiss(c, &frame).await;
+    send_frame_logged(c, &frame).await;
     // Window-1 pending state (kernel store_pending_iframe semantics):
     // advance N(S), remember the text for T1 retransmit.
     if let Some(s) = c.session_mut(loc) {
@@ -222,12 +222,12 @@ pub(crate) async fn feed_server_engine(
                 &digis,
             );
             emit_tx_frame(app_handle.as_ref(), &frame);
-            let _ = kiss::send_kiss(c, &frame).await;
+            send_frame_logged(c, &frame).await;
             next_ns = (next_ns + 1) & 0x07;
         }
         let disc = ax25::build_disc(&remote, remote_ssid, my_callsign, my_ssid, &digis);
         emit_tx_frame(app_handle.as_ref(), &disc);
-        let _ = kiss::send_kiss(c, &disc).await;
+        send_frame_logged(c, &disc).await;
         // Free the slot + abort timers (old teardown_bbs_session).
         if let Some(s) = c.bbs.server_sessions.get_mut(i) {
             if let Some(h) = s.as_mut().and_then(|x| x.keepalive_handle.take()) {

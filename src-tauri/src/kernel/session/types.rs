@@ -697,6 +697,17 @@ pub struct KissTiming {
     pub slot_time: u8,
 }
 
+/// Send one AX.25 frame to the link, logging a transmit failure instead of
+/// silently dropping it. `kiss::send_kiss` returns an error when the link is
+/// gone; the old `let _ =` swallowed it, so the UI could report "sent" while
+/// nothing left the box. Callers that genuinely do not care can ignore the
+/// log line, but it is now visible.
+pub(crate) async fn send_frame_logged(c: &mut TcpClient, frame: &[u8]) {
+    if let Err(e) = kiss::send_kiss(c, frame).await {
+        crate::commands::log_line(&format!("AX.25 TX failed ({} bytes): {e}", frame.len()));
+    }
+}
+
 impl KissTiming {
     /// Load from settings.json; falls back to the session constants when
     /// the file is missing (KISS params: 300ms TXDELAY / 63 / 100ms slot).

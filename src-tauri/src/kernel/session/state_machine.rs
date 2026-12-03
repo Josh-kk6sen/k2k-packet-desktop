@@ -136,7 +136,7 @@ impl DeferredOps {
                     // Emit via the raw-frame parser so the digipeater path and
                     // F-bit show correctly (consistent with other sent frames).
                     emit_tx_frame(app_handle.as_ref(), &rr_frame);
-                    let _ = kiss::send_kiss(c, &rr_frame).await;
+                    send_frame_logged(c, &rr_frame).await;
                 }
                 Effect::SendREJ {
                     remote,
@@ -158,12 +158,12 @@ impl DeferredOps {
                     rej_frame.push(rej_control);
                     // Emit via the raw-frame parser so sent REJs show the via path.
                     emit_tx_frame(app_handle.as_ref(), &rej_frame);
-                    let _ = kiss::send_kiss(c, &rej_frame).await;
+                    send_frame_logged(c, &rej_frame).await;
                 }
                 Effect::SendFrame(frame) => {
                     // Every transmitted frame is visible in the unproto panel
                     emit_tx_frame(app_handle.as_ref(), &frame);
-                    let _ = kiss::send_kiss(c, &frame).await;
+                    send_frame_logged(c, &frame).await;
                 }
                 Effect::SendPending(loc) => {
                     // Kernel requeue_frames + ax25_kick: retransmit the pending I-frame.
@@ -289,7 +289,7 @@ async fn retransmit_pending(
         &info_bytes,
         &digis,
     );
-    let _ = kiss::send_kiss(c, &frame).await;
+    send_frame_logged(c, &frame).await;
     // Emit retransmitted I-frame to the Unproto monitor
     let src_label = ax25::fmt_call(my_callsign, my_ssid);
     let dest_label = ax25::fmt_call(&remote, remote_ssid);
