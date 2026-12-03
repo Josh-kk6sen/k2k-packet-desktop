@@ -1,9 +1,9 @@
 // K2K Packet Desktop — Protocol dropdown + port/KISS-settings defaults.
-// Migrated verbatim from index.html inline <script> blocks (Phase A).
-// `applyProtocolDefaults` stays on window (called from inline onchange /
-// init in index.html).
+// `populateSerialPorts` is imported by app/settings.js; `applyProtocolDefaults`
+// is wired to the protocol dropdown by app/wire.js.
 
 import { invoke } from "./transport.js";
+import { k2kSavedEndpoint } from "./app/connection.js";
 
 // Custom protocol dropdown (the styled popup, not a native <select>).
 (function (d) {
@@ -58,7 +58,7 @@ function spAddOption(sel, value, label) {
   return o;
 }
 
-window.populateSerialPorts = async function (keepValue) {
+export async function populateSerialPorts(keepValue) {
   var sel = document.getElementById("set-serial-port");
   if (!sel) return;
   var ports = [];
@@ -97,7 +97,7 @@ window.populateSerialPorts = async function (keepValue) {
   if (rescan) {
     rescan.addEventListener("click", function (e) {
       e.preventDefault();
-      window.populateSerialPorts();
+      populateSerialPorts();
     });
   }
 })(document);
@@ -107,7 +107,7 @@ window.populateSerialPorts = async function (keepValue) {
 // `resetPortDefaults` is true when the user just picked a protocol (so the port
 // number can follow it), false when we are only syncing visibility — otherwise
 // merely opening Settings would overwrite a custom port with 8000/8001.
-window.applyProtocolDefaults = function (resetPortDefaults) {
+export function applyProtocolDefaults(resetPortDefaults) {
   var sel = document.getElementById("set-protocol");
   var port = document.getElementById("set-port");
   var kg = document.getElementById("kiss-settings-group");
@@ -131,7 +131,7 @@ window.applyProtocolDefaults = function (resetPortDefaults) {
   // Never touch the TCP endpoint while serial is selected — switching transports
   // must not clobber the other transport's saved endpoint.
   if (!serial && resetPortDefaults !== false) {
-    var saved = (window.k2kSavedEndpoint && window.k2kSavedEndpoint()) || {};
+    var saved = k2kSavedEndpoint();
     var defPort = sel.value === "AGWPE" ? "8000" : "8001";
     var sameProto = saved.protocol === sel.value;
     // A saved endpoint for THIS protocol wins; otherwise fall back to the
@@ -158,5 +158,5 @@ window.applyProtocolDefaults = function (resetPortDefaults) {
   // has a command channel.
   var tc = document.getElementById("tnc-console-btn");
   if (tc) tc.style.display = serial ? "" : "none";
-  if (serial) window.populateSerialPorts();
+  if (serial) populateSerialPorts();
 };

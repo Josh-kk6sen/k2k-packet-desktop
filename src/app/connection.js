@@ -1,6 +1,6 @@
 // K2K Packet Desktop — Connect/Disconnect: the operator-initiated link
-// lifecycle, the AGWPE registration watchdog, and the window.k2k* hooks that
-// tnc-console.js and protocol.js call.
+// lifecycle, the AGWPE registration watchdog, and the k2k* accessors that
+// tnc-console.js and protocol.js import.
 
 import { adoptExistingConnection, backendState } from "./backend.js";
 import { $, TAB_COUNT, composeIn, connCmd, connectBtn, hostEl, isAgw, isSerial, portEl, sendBtn, setConnStatus, settingsBtn, state, unprotoSend } from "./core.js";
@@ -78,25 +78,25 @@ export function renderLinkDown(message) {
 // The console module also needs the configured target (it must work when the
 // Settings modal has never been opened, where its inputs are still empty) and a
 // way to write to the visible session log.
-window.k2kSerialTarget = function () {
+export function k2kSerialTarget() {
   return {
     device: (state.settings.serialPort || "").trim(),
     baud: Number(state.settings.baud) || 9600,
     initKiss: state.settings.tncInitKiss !== false,
   };
-};
-window.k2kLogSystem = function (text) { tabMsg(state.activeTab, "sys", text); };
+}
+export function k2kLogSystem(text) { tabMsg(state.activeTab, "sys", text); }
 // Switching back to a TCP transport must restore the IP the user had, not
 // whatever the serial widgets last displayed.
-window.k2kSavedEndpoint = function () {
+export function k2kSavedEndpoint() {
   return {
     protocol: state.settings.protocol || "",
     host: (state.settings.host || "").trim(),
     port: Number(state.settings.port) || 0,
   };
-};
+}
 
-window.k2kSerialSession = {
+export const k2kSerialSession = {
   // Only a serial session holds the port; a socket session must not block the console.
   isConnected: function () { return !!state.conn && isSerial(); },
   // Read the saved setting, not the checkbox: the widget only reflects it once

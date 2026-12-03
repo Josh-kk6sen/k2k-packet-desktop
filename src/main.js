@@ -2,9 +2,9 @@
 //
 // Move-in progress, surface by surface, behavior-preserving. The six inline
 // <script> blocks that used to live in index.html are now ES modules under
-// src/, imported here in the same relative order. Each module was migrated
-// verbatim and keeps any identifier the HTML or generated strings reference
-// on window (classic-script globals would otherwise vanish under modules).
+// src/, imported here in the same relative order. No module exposes anything on
+// window any more: modules import what they need from each other, and
+// app/wire.js binds every control that used to carry an inline on* attribute.
 //
 // This module tree is the single frontend entry point: index.html loads only
 // this file (see the <script type="module" src="/src/main.js"> tag). The old

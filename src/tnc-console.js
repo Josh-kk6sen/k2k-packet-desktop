@@ -12,6 +12,7 @@
 // other transport has a command channel.
 
 import { invoke, listen } from "./transport.js";
+import { k2kSerialTarget, k2kLogSystem, k2kSerialSession } from "./app/connection.js";
 
 let isOpen = false;
 let opening = false;
@@ -45,7 +46,7 @@ function currentTarget() {
   // `<select id="set-baud">` reports its first option (1200) no matter what baud
   // is configured — which opened the port at the wrong speed and produced
   // pure garbage.
-  const live = (window.k2kSerialTarget && window.k2kSerialTarget()) || {};
+  const live = k2kSerialTarget() || {};
   const domDevice = ((el("set-serial-port") || {}).value || "").trim();
   const domBaud = parseInt((el("set-baud") || {}).value, 10) || 0;
   return {
@@ -66,7 +67,7 @@ async function sessionAlive() {
 }
 
 function logSystem(text) {
-  if (typeof window.k2kLogSystem === "function") window.k2kLogSystem(text);
+  k2kLogSystem(text);
 }
 
 // A live connection owns the serial port, so the console cannot just take it.
@@ -486,7 +487,7 @@ function wire() {
 
     // Always confirm first: opening the console takes the TNC out of KISS, and
     // a TNC left in KISS is not "idle" even when the app has no session.
-    const session = window.k2kSerialSession;
+    const session = k2kSerialSession;
     const connected = !!(session && typeof session.isConnected === "function" && session.isConnected());
     const inKiss = connected && typeof session.inKiss === "function" ? session.inKiss() : false;
     if (!(await confirmOpen({ connected: connected, inKiss: inKiss }))) {

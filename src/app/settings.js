@@ -5,6 +5,7 @@ import { syncWithBackend } from "./backend.js";
 import { $, DEFAULT_SETTINGS, divider, hostEl, isSerial, portEl, settingsBtn, settingsOverlay, state, unprotoTo, unprotoVia } from "./core.js";
 import { renderEndpointBadge, renderTab, sizeConnectBtn } from "./render.js";
 import { renderUnproto, syncViaRevState } from "./unproto.js";
+import { applyProtocolDefaults, populateSerialPorts } from "../protocol.js";
 import { playSound } from "../sound.js";
 import { invoke } from "../transport.js";
 
@@ -145,7 +146,7 @@ export const SETTING_FIELDS = [
     push: (el, v) => {
       el.dataset.want = v || "";
       var known = Array.prototype.some.call(el.options, function (o) { return o.value === v; });
-      if (v && !known && window.populateSerialPorts) window.populateSerialPorts(v);
+      if (v && !known) populateSerialPorts(v);
       else el.value = v || "";
     } },
   { id: "set-baud", key: "baud",
@@ -291,7 +292,7 @@ export function fieldsPopulate(prefs) {
   syncProtocolLabel(prefs.protocol);
   // Same visibility rules as picking the protocol by hand, so a restart never
   // shows one protocol's transport group under another's name.
-  if (typeof window.applyProtocolDefaults === "function") window.applyProtocolDefaults(false);
+  applyProtocolDefaults(false);
 }
 
 // The collapsed protocol dropdown is a plain div, so it does not follow the

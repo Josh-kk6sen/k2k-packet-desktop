@@ -4,7 +4,8 @@
 // (logging, pbbs, protocol, history, beacon, font-colors, app) — under a jsdom
 // DOM + Tauri-internals stub. Asserts:
 //   1. every migrated/app module loads with zero runtime errors,
-//   2. all window globals referenced by inline HTML handlers are present,
+//   2. index.html carries NO inline on* handlers (all wiring lives in
+//      app/wire.js and the modules),
 //   3. the app's critical DOM wiring (connect, settings, unproto) is in place.
 //
 // This exercises the exact module set the shipped build compiles, so it is the
@@ -78,7 +79,7 @@ global.clearTimeout = (id) => nodeClearTimeout(id);
 
 // Load the exact production entry graph main.js imports, in order.
 const SRC = path.join(ROOT, "src");
-const entryFiles = ["logging.js", "pbbs.js", "protocol.js", "history.js", "beacon.js", "font-colors.js", "app.js"];
+const entryFiles = ["logging.js", "pbbs.js", "tnc-console.js", "protocol.js", "history.js", "beacon.js", "font-colors.js", "app.js"];
 for (const f of entryFiles) {
   try {
     await import(pathToFileURL(path.join(SRC, f)));
@@ -90,15 +91,11 @@ for (const f of entryFiles) {
 
 await new Promise((r) => setTimeout(r, 300));
 
-// All window globals referenced by inline HTML handlers + app controllers.
-const requiredGlobals = [
-  "logTo", "logTs", "openLogDir", "openPbbsAdmin", "applyProtocolDefaults",
-  "openBeaconConfirm", "openFontColors", "fcCancel", "fcSave", "fcDefaults",
-  "fcResetRow", "fcPick", "fcHexText", "fcHexBlur", "fcHexBlur",
-  "showSuggestions", "hideSuggestions", "pickSuggestion", "deleteSuggestion",
-  "setupCmdHistory",
-];
-const missing = requiredGlobals.filter((g) => typeof w[g] !== "function");
+// No inline event handlers may remain in the page: everything is bound by
+// app/wire.js and the modules (no window.* alias, no HTML attribute reaching a
+// global). A match here is the regression.
+const inlineHandlers = (html.match(/\son[a-z]+\s*=/g) || []);
+const missing = inlineHandlers;
 
 // DOM wiring from app.js
 const domChecks = {
@@ -123,16 +120,29 @@ try {
 } catch (e) {
   settingsOpenErr = e && (e.message || String(e));
 }
+// wire.js must have bound the toolbar indicators (replaces the old "window
+// global present" check — proves the click actually reaches the handler).
+let beaconWired = false, pbbsWired = false, wireErr = null;
+try {
+  w.document.getElementById("beacon-indicator").click();
+  beaconWired = w.document.getElementById("beacon-disable-confirm").classList.contains("open");
+  w.document.getElementById("pbbs-indicator").click();
+  pbbsWired = w.document.getElementById("pbbs-overlay").classList.contains("open");
+} catch (e) {
+  wireErr = e && (e.message || String(e));
+}
 const domChecksFn = {
   "settings click opens modal": settingsOpens && !settingsOpenErr,
+  "beacon indicator wired": beaconWired,
+  "pbbs indicator wired": pbbsWired,
 };
 
-console.log("\n=== window globals ===");
-console.log("missing:", missing.length ? missing : "(none — all present)");
+console.log("\n=== inline handlers in index.html ===");
+console.log(missing.length ? ("FOUND: " + missing.join(", ")) : "(none — all wired in JS)");
 console.log("=== DOM wiring ===");
 for (const [k, v] of Object.entries(domChecks)) console.log(`  ${k}: ${v ? "OK" : "FAIL"}`);
 console.log("=== functional ===");
-for (const [k, v] of Object.entries(domChecksFn)) console.log(`  ${k}: ${v ? "OK" : "FAIL"}` + (settingsOpenErr ? ` (${settingsOpenErr})` : ""));
+for (const [k, v] of Object.entries(domChecksFn)) console.log(`  ${k}: ${v ? "OK" : "FAIL"}` + ((settingsOpenErr || wireErr) ? ` (${settingsOpenErr || wireErr})` : ""));
 console.log("=== shipped bundle removed from index.html ===");
 console.log(bundleGone ? "yes" : "NO — still referenced!");
 console.log("=== runtime errors ===");

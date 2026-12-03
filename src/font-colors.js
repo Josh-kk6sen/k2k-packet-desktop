@@ -1,12 +1,9 @@
 // K2K Packet Desktop — Unproto Font Colors (per-theme customization).
-// Migrated verbatim from index.html inline <script> (Phase A). The fc*
-// functions are referenced from inline onclick/oninput/onblur attributes AND
-// from generated HTML strings inside this module, so they must all stay on
-// window (the original block assigned them explicitly — preserved here).
+// `openFontColors` and the dialog buttons are wired by app/wire.js; the colour
+// rows are built as plain HTML and handled by one delegated listener on
+// #fc-rows (no inline oninput/onblur/onclick attributes).
 
-(function () {
-  if (!window.__TAURI_INTERNALS__) return;
-  var FC_ROLES = ["time", "call", "via", "meta", "payload", "connrx"];
+var FC_ROLES = ["time", "call", "via", "meta", "payload", "connrx"];
   var FC_LABELS = { time: "Time", call: "Source &amp; Destination", via: "Via", meta: "Packet Info", payload: "Payload", connrx: "C1 - C4 Payload" };
   var FC_VARS = { time: "--u-time", call: "--u-call", via: "--u-via", meta: "--u-meta", payload: "--u-payload", connrx: "--msg-rx" };
   var FC_THEMES = { dark: "Dark", light: "Light", blue: "Blue", sepia: "Sepia", synthwave: "Synthwave", vintage: "Vintage" };
@@ -85,17 +82,17 @@
       if (muts[i].attributeName === "data-theme") { fcApplyOverrides(fcCached); break; }
     }
   }).observe(document.documentElement, { attributes: true });
-  fcInvoke("load_settings").then(function (s) { fcCached = s; fcApplyOverrides(s); }).catch(function () {});
+  if (window.__TAURI_INTERNALS__) fcInvoke("load_settings").then(function (s) { fcCached = s; fcApplyOverrides(s); }).catch(function () {});
 
   // ── Dialog rendering ──
   function fcRowHtml(role, val) {
     var label = FC_LABELS[role] || role;
     return "<div class=\"fc-row\" data-role=\"" + role + "\">" +
       "<label>" + label + "</label>" +
-      "<input class=\"fc-hex\" type=\"text\" spellcheck=\"false\" maxlength=\"7\" value=\"" + val.toUpperCase() + "\" oninput=\"fcHexText('" + role + "',this.value)\" onblur=\"fcHexBlur('" + role + "',this)\">" +
+      "<input class=\"fc-hex\" type=\"text\" spellcheck=\"false\" maxlength=\"7\" value=\"" + val.toUpperCase() + "\">" +
       "<span class=\"fc-swatch\" style=\"background:" + val + "\"></span>" +
-      "<input type=\"color\" value=\"" + val + "\" oninput=\"fcPick('" + role + "',this.value)\">" +
-      "<button class=\"fc-reset\" title=\"Reset to theme default\" onclick=\"fcResetRow('" + role + "')\">&#8634;</button>" +
+      "<input type=\"color\" value=\"" + val + "\">" +
+      "<button class=\"fc-reset\" title=\"Reset to theme default\">&#8634;</button>" +
       "</div>";
   }
   function fcSpan(id, color, text) {
@@ -215,16 +212,27 @@
       });
     }).catch(function () {});
   }
+  // One delegated listener for every row control (rows are re-rendered).
+  var fcRowsEl = fc$("fc-rows");
+  if (fcRowsEl) {
+    fcRowsEl.addEventListener("input", function (e) {
+      var row = e.target.closest(".fc-row"); if (!row) return;
+      var role = row.getAttribute("data-role");
+      if (e.target.classList.contains("fc-hex")) fcHexText(role, e.target.value);
+      else if (e.target.type === "color") fcPick(role, e.target.value);
+    });
+    fcRowsEl.addEventListener("blur", function (e) {
+      var row = e.target.closest(".fc-row"); if (!row) return;
+      if (e.target.classList.contains("fc-hex")) fcHexBlur(row.getAttribute("data-role"), e.target);
+    }, true);
+    fcRowsEl.addEventListener("click", function (e) {
+      var btn = e.target.closest(".fc-reset"); if (!btn) return;
+      fcResetRow(btn.closest(".fc-row").getAttribute("data-role"));
+    });
+  }
+
   // Backdrop click closes the dialog
   var fcOverlay = fc$("fontcolors-overlay");
   if (fcOverlay) fcOverlay.onclick = function (e) { if (e.target === fcOverlay) fcCancel(); };
 
-  window.openFontColors = openFontColors;
-  window.fcCancel = fcCancel;
-  window.fcSave = fcSave;
-  window.fcDefaults = fcDefaults;
-  window.fcResetRow = fcResetRow;
-  window.fcPick = fcPick;
-  window.fcHexText = fcHexText;
-  window.fcHexBlur = fcHexBlur;
-})();
+export { openFontColors, fcCancel, fcSave, fcDefaults };

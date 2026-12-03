@@ -1,7 +1,6 @@
 // K2K Packet Desktop — Beacon indicator, settings-save validation, and the
-// BEACON-indicator disable confirm.
-// Migrated verbatim from index.html inline <script> (Phase A). `openBeaconConfirm`
-// stays on window (called from the BEACON indicator's inline onclick).
+// BEACON-indicator disable confirm. `openBeaconConfirm` is wired to the BEACON
+// indicator by app/wire.js.
 
 // ── Beacon indicator + validation on save ──
 async function updateBeaconIndicator() {
@@ -70,10 +69,11 @@ document.getElementById("settings-save").addEventListener("click", function (e) 
 }, true);
 
 // ── Beacon disable confirm (BEACON indicator click) ──
-window.openBeaconConfirm = function () {
+function openBeaconConfirm() {
   if (!window.__TAURI_INTERNALS__) return;
   document.getElementById("beacon-disable-confirm").classList.add("open");
-};
+}
+export { openBeaconConfirm };
 (function () {
   var ok = document.getElementById("beacon-confirm-ok");
   var cancel = document.getElementById("beacon-confirm-cancel");

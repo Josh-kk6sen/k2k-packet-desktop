@@ -1,14 +1,9 @@
 // K2K Packet Desktop — History & Suggestion System.
-// Migrated verbatim from index.html inline <script> (Phase A). Original code
-// ran in classic-script global scope, so every identifier it intentionally
-// exposed on window must stay there (showSuggestions/pickSuggestion/
-// deleteSuggestion etc. are referenced by HTML attributes and generated
-// suggestion-item HTML strings). Each is declared as a module-local const for
-// robust internal bare-call resolution under ES modules, then attached to
-// window.
+// Exports the suggestion helpers app/unproto.js and app.js import; the
+// suggestion rows are built as plain HTML and handled by one delegated
+// listener on each panel (no inline onmousedown attributes).
 
-(function () {
-  // ── Tauri bridge ──
+// ── Tauri bridge ──
   var _invoke = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
   var usingTauri = !!_invoke;
   var historyCache = {};
@@ -77,6 +72,16 @@
     if (!inp) return;
     var panel = document.getElementById("sug-" + id);
     if (!panel) return;
+    if (!panel.dataset.delegated) {
+      panel.dataset.delegated = "1";
+      panel.addEventListener("mousedown", function (e) {
+        var item = e.target.closest(".sug-item");
+        if (!item) return;
+        e.preventDefault();
+        if (e.target.closest(".sug-del")) deleteSuggestion(id, item);
+        else pickSuggestion(id, item);
+      });
+    }
     var vals = getHistoryEntries(historyKeyForInput(id), false);
     // Always show the last 10 history entries — no prefix filtering on the
     // current field content (user request: last 10 regardless of typed text).
@@ -86,9 +91,9 @@
     panel.innerHTML = filtered.map(function (v) {
       var escAtt = String(v).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; });
       var escTxt = String(v).replace(/[&<>]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]; });
-      return "<div class=\"sug-item\" data-val=\"" + escAtt + "\" onmousedown=\"event.preventDefault();pickSuggestion('" + id + "',this)\">" +
+      return "<div class=\"sug-item\" data-val=\"" + escAtt + "\">" +
         "<span class=\"sug-val\">" + escTxt + "</span>" +
-        "<span class=\"sug-del\" title=\"Remove from history\" onmousedown=\"event.preventDefault();event.stopPropagation();deleteSuggestion('" + id + "',this)\"><img class=\"sug-x\" src=\"/redx.png\" width=\"20\" height=\"20\" alt=\"remove\"/></span></div>";
+        "<span class=\"sug-del\" title=\"Remove from history\"><img class=\"sug-x\" src=\"/redx.png\" width=\"20\" height=\"20\" alt=\"remove\"/></span></div>";
     }).join("");
     panel.classList.add("open");
   };
@@ -130,11 +135,14 @@
   });
 
   // ── Up-Arrow Command History ──
-  window.historyNavState = {};
+const historyNavState = {};
+const resetHistoryNav = function (id) {
+  if (historyNavState[id]) { historyNavState[id].idx = -1; historyNavState[id].curVal = ""; }
+};
   const setupCmdHistory = function (textareaId, getKeyFn, max) {
     var ta = document.getElementById(textareaId);
     if (!ta) return;
-    var nav = window.historyNavState[textareaId] = { idx: -1, curVal: "" };
+    var nav = historyNavState[textareaId] = { idx: -1, curVal: "" };
     ta.addEventListener("keydown", function (e) {
       if (e.key === "ArrowUp" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
@@ -157,15 +165,8 @@
       }
     });
     ta.addEventListener("input", function () { nav.idx = -1; nav.curVal = ta.value; });
-    window.resetHistoryNav = function (id) {
-      if (window.historyNavState[id]) { window.historyNavState[id].idx = -1; window.historyNavState[id].curVal = ""; }
-    };
   };
-  window.showSuggestions = showSuggestions;
-  window.deleteSuggestion = deleteSuggestion;
-  window.hideSuggestions = hideSuggestions;
-  window.pickSuggestion = pickSuggestion;
-  window.setupCmdHistory = setupCmdHistory;
+export { showSuggestions, hideSuggestions, pickSuggestion, deleteSuggestion, setupCmdHistory, resetHistoryNav };
 
   setupCmdHistory("compose-in", composeHistoryKey, 20);
   setupCmdHistory("unproto-msg", "unproto_msg", 20);
@@ -193,20 +194,20 @@
   // that waited for them to appear.
   function saveComposeHist() {
     var ta = document.getElementById("compose-in");
-    if (ta && ta.value.trim()) { saveHistoryEntry(composeHistoryKey(), ta.value.trim(), 20); window.resetHistoryNav("compose-in"); }
+    if (ta && ta.value.trim()) { saveHistoryEntry(composeHistoryKey(), ta.value.trim(), 20); resetHistoryNav("compose-in"); }
     var vi = document.getElementById("via-input");
     if (vi && vi.value.trim()) saveHistoryEntry(composeViaHistoryKey(), vi.value.trim().toUpperCase(), 10);
-    window.resetHistoryNav("via-input");
+    resetHistoryNav("via-input");
   }
   function saveUnprotoHist() {
     var ta = document.getElementById("unproto-msg");
-    if (ta && ta.value.trim()) { saveHistoryEntry("unproto_msg", ta.value.trim(), 20); window.resetHistoryNav("unproto-msg"); }
+    if (ta && ta.value.trim()) { saveHistoryEntry("unproto_msg", ta.value.trim(), 20); resetHistoryNav("unproto-msg"); }
     var to = document.getElementById("unproto-to");
     var vi = document.getElementById("unproto-via");
     if (to && to.value.trim()) saveHistoryEntry("unproto_to", to.value.trim().toUpperCase(), 10);
     if (vi && vi.value.trim()) saveHistoryEntry("unproto_via", vi.value.trim().toUpperCase(), 10);
-    window.resetHistoryNav("unproto-to");
-    window.resetHistoryNav("unproto-via");
+    resetHistoryNav("unproto-to");
+    resetHistoryNav("unproto-via");
   }
   var sBtn = document.getElementById("send-btn");
   if (sBtn) sBtn.addEventListener("click", saveComposeHist);
@@ -218,4 +219,3 @@
       else if (e.target && e.target.id === "unproto-msg") saveUnprotoHist();
     }
   });
-})();

@@ -1,16 +1,13 @@
 // K2K Packet Desktop — Daily log capture.
-// Migrated verbatim from index.html inline <script> (Phase A). Preserves the
-// exact behavior: writes one file per day per kind into the app data dir via
-// the Rust `append_log` command; `openLogDir` + `logTs` + `logTo` are exposed
-// on window (openLogDir is called from an inline onclick in index.html).
+// Writes one file per day per kind into the app data dir via the Rust
+// `append_log` command. `logTo`/`logTs` are imported by other modules;
+// `openLogDir` is wired to the toolbar button by app/wire.js.
 function logTo(kind, line) {
   try {
     window.__TAURI_INTERNALS__.invoke("append_log", { kind: kind, text: line }).catch(function () {});
   } catch (e) {}
 }
-window.logTo = logTo;
 const logTs = function () { return new Date().toLocaleTimeString(); };
-window.logTs = logTs;
 window.onerror = function (msg, url, line, col, err) {
   var detail = (err && err.stack) ? ("\n" + err.stack) : "";
   logTo("raw", "JS ERROR: " + msg + " at " + line + ":" + col + detail);
@@ -18,9 +15,10 @@ window.onerror = function (msg, url, line, col, err) {
 window.addEventListener("unhandledrejection", function (e) {
   logTo("raw", "JS UNHANDLED PROMISE: " + (e.reason || e));
 });
-window.openLogDir = function () {
+function openLogDir() {
   try { window.__TAURI_INTERNALS__.invoke("open_log_dir").catch(function () {}) } catch (e) {}
-};
+}
+export { logTo, logTs, openLogDir };
 
 (function () {
   // Settings modal: click outside closes it.

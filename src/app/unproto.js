@@ -342,6 +342,8 @@ export function syncViaRevState() {
   unprotoViaRev.dataset.idle = idle ? "1" : "0";
   unprotoViaRev.setAttribute("aria-disabled", idle ? "true" : "false");
 }
+import { resetHistoryNav, hideSuggestions } from "../history.js";
+
 export function reverseViaPath() {
   const raw = unprotoVia.value.trim();
   const parts = viaPathParts(raw);
@@ -349,8 +351,8 @@ export function reverseViaPath() {
   const sep = raw.includes(",") ? "," : " ";
   unprotoVia.value = parts.reverse().join(sep);
   unprotoVia.dispatchEvent(new Event("input"));   // upper-case + save + suggestions
-  if (window.resetHistoryNav) window.resetHistoryNav("unproto-via");
-  if (window.hideSuggestions) window.hideSuggestions("unproto-via");
+  resetHistoryNav("unproto-via");
+  hideSuggestions("unproto-via");
   saveUnprotoVia();
   syncViaRevState();
 }
@@ -359,7 +361,6 @@ if (unprotoViaRev) {
   unprotoVia.addEventListener("input", syncViaRevState);
   unprotoVia.addEventListener("keyup", syncViaRevState);   // arrow-history recall sets .value without an input event
   unprotoVia.addEventListener("valuepicked", syncViaRevState);   // history popup pick
-  window.syncViaRevState = syncViaRevState;
   syncViaRevState();
 }
 // ── Click a digi path in the unproto pane → load it into the via field ──
@@ -386,10 +387,10 @@ unprotoData.addEventListener("click", (e) => {
   if (!path) return;
   unprotoVia.value = path;
   // Reset arrow-nav so Up goes to the last SENT path, not this clicked one.
-  if (window.resetHistoryNav) window.resetHistoryNav("unproto-via");
+  resetHistoryNav("unproto-via");
   unprotoVia.focus({ preventScroll: true });
   unprotoVia.setSelectionRange(path.length, path.length);
-  if (window.hideSuggestions) window.hideSuggestions("unproto-via");  // keep the dropdown from popping over the pane
+  hideSuggestions("unproto-via");  // keep the dropdown from popping over the pane
   scheduleUnprotoViaSave();  // persist the field like typing would
   syncViaRevState();
 });
@@ -421,7 +422,7 @@ export async function sendUnproto() {
   const ssid = (parts.length > 1 && parseInt(parts[1])) || 0;
   try {
     await invoke(connCmd("ax25_send_ui", "agw_send_ui"), { connId: state.conn.id, dest: base, destSsid: ssid, text: msg, via });
-    if (window.resetHistoryNav) window.resetHistoryNav("unproto-msg");
+    resetHistoryNav("unproto-msg");
     unprotoMsg.value = "";
     unprotoStatus.textContent = "";
   } catch (err) {

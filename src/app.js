@@ -11,7 +11,10 @@ import "./app/backend.js";
 import "./app/settings.js";
 import "./app/connection.js";
 import "./app/events.js";
+import { resetHistoryNav } from "./history.js";
 import { initSound } from "./sound.js";
+// DOM wiring for every control that used to carry an inline handler.
+import "./app/wire.js";
 import { invoke } from "./transport.js";
 
 // ── Command line (compose-in) ──
@@ -75,7 +78,7 @@ export async function handleCommand() {
       refreshTabBar();
     }
     composeIn.value = "";
-    if (window.resetHistoryNav) window.resetHistoryNav("compose-in");
+    resetHistoryNav("compose-in");
     return;
   }
 
