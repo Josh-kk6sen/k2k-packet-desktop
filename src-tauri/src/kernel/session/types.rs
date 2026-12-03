@@ -24,16 +24,11 @@ pub const N2_MAX: u8 = 10; // Max retransmissions before forced disconnect — m
 
 /// What a session is for. `Client` = C-tab (current behavior).
 /// `Server` = message-board listener session (wired in later phases).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum SessionRole {
+    #[default]
     Client,
     Server,
-}
-
-impl Default for SessionRole {
-    fn default() -> Self {
-        Self::Client
-    }
 }
 
 /// Which listener a Server-role session belongs to. Server sessions are the
@@ -310,7 +305,7 @@ impl Ax25Session {
         self.pending_text.clear();
         self.last_send_time = None;
         if !self.invisible {
-            let _ = app_handle.emit(
+            app_handle.emit(
                 "session-ack",
                 serde_json::json!({
                     "tab": self.tab,
@@ -381,17 +376,13 @@ impl Clone for Ax25Session {
 /// K2K Packet Desktop protocol mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
+#[derive(Default)]
 pub enum Protocol {
+    #[default]
     KISS,
     AGW,
     /// KISS over a local serial port (hardware TNC: Kantronics, Kenwood, etc.)
     SERIAL,
-}
-
-impl Default for Protocol {
-    fn default() -> Self {
-        Self::KISS
-    }
 }
 
 /// Information about a KISS TCP connection, serializable for the frontend.
@@ -612,6 +603,7 @@ impl TcpClient {
         None
     }
 
+    #[allow(clippy::too_many_arguments)]
     /// Build a client with 4 empty sessions (C1–C4) and no tasks running.
     pub fn new(
         id: String,
@@ -630,7 +622,7 @@ impl TcpClient {
                 .load_settings()
                 .ok()
                 .flatten()
-                .unwrap_or_else(crate::settings::AppSettings::default);
+                .unwrap_or_default();
             crate::bbs_link::BbsSetup::from_settings(&s, &app_handle.data_dir())
         };
         TcpClient {
@@ -735,11 +727,7 @@ impl TcpClient {
     /// board callsign while the snapshot is stale — this is what makes
     /// enabling the board work without disconnecting.
     pub(crate) fn refresh_bbs_setup(&mut self, out: &dyn crate::kernel::output::KernelOutput) {
-        let s = out
-            .load_settings()
-            .ok()
-            .flatten()
-            .unwrap_or_else(crate::settings::AppSettings::default);
+        let s = out.load_settings().ok().flatten().unwrap_or_default();
         let setup = crate::bbs_link::BbsSetup::from_settings(&s, &out.data_dir());
         self.bbs.enabled = setup.enabled;
         self.bbs.callsign = setup.callsign;

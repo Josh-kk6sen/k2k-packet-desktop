@@ -249,13 +249,13 @@ pub fn spawn_keepalive(
 
 /// Kernel T1 recovery timer (ax25_std_t1timer_expiry semantics).
 ///
-/// Supervises one session while an I-frame is unacknowledged or the session
-/// is in TimerRecovery. Fires on the kernel T1 schedule with linear backoff:
-///   - Connected + pending  → n2count = 1, RR enquiry (P=1, COMMAND),
-///     enter TimerRecovery (kernel state 3 → 4)
-///   - TimerRecovery        → n2count += 1; if n2count > N2, send DM(P=1,
-///     RESPONSE) and disconnect; else send another RR enquiry
-/// Exits when the frame is acked or the session leaves these states.
+/// Supervises one session while an I-frame is unacknowledged or the session is
+/// in TimerRecovery. Fires on the kernel T1 schedule with linear backoff. In
+/// Connected with a pending frame it sets n2count = 1, sends an RR enquiry
+/// (P=1, COMMAND) and enters TimerRecovery (kernel state 3 → 4). In
+/// TimerRecovery it increments n2count; past N2 it sends DM(P=1, RESPONSE) and
+/// disconnects, otherwise it sends another RR enquiry. Exits when the frame is
+/// acked or the session leaves these states.
 ///
 /// NOTE: unlike the old app (which retransmitted the I-frame on every T1),
 /// the kernel polls first and only retransmits when the peer's reply shows
@@ -299,7 +299,7 @@ pub fn spawn_recovery_timer(
                         let s = c.session_mut(loc).unwrap();
                         s.state = Ax25ConnState::TimerRecovery;
                         if !s.invisible {
-                            let _ = app_handle.emit(
+                            app_handle.emit(
                                 "session-retry",
                                 serde_json::json!({
                                     "tab": loc.index(),
@@ -379,7 +379,7 @@ pub fn spawn_recovery_timer(
                             }
                         }
                         if !invisible {
-                            let _ = app_handle.emit(
+                            app_handle.emit(
                                 "session-disconnected",
                                 serde_json::json!({
                                     "tab": loc.index(),
@@ -400,7 +400,7 @@ pub fn spawn_recovery_timer(
                         (s.n2count, s.pending_text.clone(), s.invisible)
                     };
                     if !invisible {
-                        let _ = app_handle.emit(
+                        app_handle.emit(
                             "session-retry",
                             serde_json::json!({
                                 "tab": loc.index(),

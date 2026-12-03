@@ -160,6 +160,6 @@ mod tests {
         .unwrap();
         assert!(!link.captured_tx.is_empty());
         // First byte is the (LE) port byte; header starts at offset 0.
-        assert_eq!(link.captured_tx.len() >= AGW_HEADER_SIZE, true);
+        assert!(link.captured_tx.len() >= AGW_HEADER_SIZE);
     }
 }

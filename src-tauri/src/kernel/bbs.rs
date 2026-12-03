@@ -387,7 +387,7 @@ impl BbsSession {
             } => {
                 if line.trim().eq_ignore_ascii_case("/EX") {
                     // Python appends whatever body was collected (possibly empty)
-                    let (kind, dest, subj, mid) = (kind.clone(), dest.clone(), subj.clone(), *mid);
+                    let (kind, dest, subj, mid) = (*kind, dest.clone(), subj.clone(), *mid);
                     // Body text was captured into the pending buffer — see below.
                     let body = std::mem::take(&mut self.pending_body);
                     store.data.messages.push(BbsMessage {
@@ -445,7 +445,7 @@ impl BbsSession {
 
     fn handle_command(&mut self, line: &str, store: &mut BbsStore, cfg: &BbsConfig) -> BbsReply {
         let mut out = Vec::new();
-        let parts: Vec<&str> = line.trim().split_whitespace().collect();
+        let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.is_empty() {
             return BbsReply::default();
         }
@@ -635,7 +635,7 @@ impl BbsSession {
                         if let Some(m) = store.data.messages.iter().find(|m| m.id.to_string() == a)
                         {
                             if m.from == user || m.to == user || is_sysop(&user, cfg) {
-                                if let Some(id) = a.parse::<u32>().ok() {
+                                if let Ok(id) = a.parse::<u32>() {
                                     self.mode = BbsInputMode::DeleteConfirm { id };
                                     out.push(format!("Delete message {}? (y/N): ", id));
                                 }
@@ -841,6 +841,8 @@ fn list_messages_lines(
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures set fields one at a time for readability.
+    #![allow(clippy::field_reassign_with_default)]
     use super::*;
 
     fn test_config() -> BbsConfig {

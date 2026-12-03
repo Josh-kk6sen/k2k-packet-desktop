@@ -71,7 +71,7 @@ fn parse_routing_broadcast(info: &[u8]) -> Option<(String, String)> {
     let name_raw = &info[1..7];
     let name_end = name_raw
         .iter()
-        .position(|&b| b < 32 || b > 126)
+        .position(|&b| !(32..=126).contains(&b))
         .unwrap_or(name_raw.len());
     let name = String::from_utf8_lossy(&name_raw[..name_end])
         .trim()
@@ -281,8 +281,8 @@ mod tests {
         for i in 0..6.min(chars.len()) {
             buf[i] = (chars[i] as u8) << 1;
         }
-        for i in chars.len()..6 {
-            buf[i] = b' ' << 1;
+        for b in buf[..6].iter_mut().skip(chars.len()) {
+            *b = b' ' << 1;
         }
         buf[6] = (ssid & 0x0F) << 1 | 0x60;
         buf

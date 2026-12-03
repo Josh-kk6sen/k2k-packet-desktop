@@ -164,6 +164,7 @@ pub fn format_radio_header(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 /// Emit a frame we just sent to the unproto monitor panel: builds the
 /// radio header, raw-KISS hex, and "SRC>DST: body" line, then fires the
 /// event with sent=true. `body` is the payload text ("" for control
@@ -229,7 +230,7 @@ pub fn session_send_state(
     }
     // Check if remote is busy (RNR received)
     if session.remote_busy {
-        let _ = app_handle.emit(
+        app_handle.emit(
             "system-message",
             serde_json::json!({
                 "text": "Remote is busy (RNR) — waiting..."
@@ -242,7 +243,7 @@ pub fn session_send_state(
     // retransmit would carry the wrong text. Kernel queues (window=2);
     // we block instead to avoid silent data loss.
     if session.pending_ns.is_some() {
-        let _ = app_handle.emit(
+        app_handle.emit(
             "system-message",
             serde_json::json!({
                 "text": "Previous frame not yet acknowledged — waiting..."

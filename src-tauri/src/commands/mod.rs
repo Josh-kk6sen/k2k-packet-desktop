@@ -66,7 +66,7 @@ fn out_handle(app: &crate::app::Out) -> std::sync::Arc<dyn crate::kernel::output
 /// Hex+ASCII dump of a raw KISS frame — goes to today's raw log file.
 pub(crate) fn log_packet(data: &[u8], label: &str) {
     use std::io::Write;
-    let hex = ax25::fmt_raw_kiss(&data);
+    let hex = ax25::fmt_raw_kiss(data);
     let ascii: String = data
         .iter()
         .map(|&b| {
@@ -105,8 +105,6 @@ pub(crate) fn log_line(msg: &str) {
 }
 
 // ── Display-string helpers ─────────────────────────────────
-
-/// Format a digipeater via path: `"via CALL CALL"` or `""` when empty.
 
 /// Strip the AGWPE line-number prefix ("1:Fm ..." → "Fm ...") from each
 /// line of a monitor payload — TNCs prefix received lines with the
@@ -202,6 +200,7 @@ pub struct DisconnectReport {
 }
 
 // ── Tauri command wrappers ─────────────────────────────────
+#[allow(clippy::too_many_arguments)]
 /// Connect to a KISS-over-TCP TNC at the given host:port.
 ///
 /// Spawns:
@@ -244,6 +243,7 @@ pub async fn disconnect_link(
     disconnect_link_impl(&state, crate::app::Out::tauri(app_handle)).await
 }
 
+#[allow(clippy::too_many_arguments)]
 /// Connect to a hardware TNC over a serial port (Tauri command).
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn connect_serial(
@@ -411,6 +411,7 @@ pub async fn ax25_send_ui(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 /// Connect to an AGWPE server and register our callsign.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn agw_connect(
@@ -578,6 +579,7 @@ pub async fn agw_send_ui(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 /// Connect to a KISS or AGWPE server. Set `protocol` to your desired mode.
 /// Call this instead of `kiss_connect` or `agw_connect` for new code.
 #[cfg_attr(feature = "desktop", tauri::command)]

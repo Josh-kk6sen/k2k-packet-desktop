@@ -29,7 +29,7 @@ fn save_history_to_disk(store: &HistoryStore) -> Result<(), String> {
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub fn save_history(key: String, value: String, max: usize) -> Result<(), String> {
     let mut store = load_history_from_disk();
-    let entries = store.entries.entry(key).or_insert_with(Vec::new);
+    let entries = store.entries.entry(key).or_default();
     // Remove duplicates
     if let Some(pos) = entries.iter().position(|v| v == &value) {
         entries.remove(pos);

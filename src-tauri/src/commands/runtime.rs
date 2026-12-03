@@ -19,7 +19,7 @@ pub(crate) async fn handle_read_failure(
     if *read_failures >= 3 {
         let mut c = client.lock().await;
         c.info.connected = false;
-        let _ = app_handle.emit("tnc-disconnected", serde_json::json!({ "id": conn_id }));
+        app_handle.emit("tnc-disconnected", serde_json::json!({ "id": conn_id }));
         true
     } else {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -176,7 +176,7 @@ pub(crate) fn spawn_agw_reader(
 // ── Connection teardown helpers ───────────────────────────
 
 /// Scheduler state for one beacon task. Pure and unit-testable.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct BeaconSched {
     /// When the next beacon is due (epoch ms). None = not scheduled.
     pub next_send_at_ms: Option<u64>,
@@ -184,16 +184,6 @@ pub(crate) struct BeaconSched {
     pub last_cfg: Option<(String, String, String)>,
     /// Snapshot of the interval (seconds) the schedule is based on.
     pub last_interval_secs: u64,
-}
-
-impl Default for BeaconSched {
-    fn default() -> Self {
-        BeaconSched {
-            next_send_at_ms: None,
-            last_cfg: None,
-            last_interval_secs: 0,
-        }
-    }
 }
 
 /// One poll tick of the beacon scheduler. Pure: given the wall-clock time

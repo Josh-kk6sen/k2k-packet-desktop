@@ -71,6 +71,25 @@ impl std::fmt::Display for LinkError {
 }
 impl Error for LinkError {}
 
+/// The single transport contract that every radio link implements.
+pub trait Link: Send {
+    /// Connect to the TNC / Direwolf endpoint described by the connection settings.
+    fn connect(&mut self, _host: &str, _port: u16) -> Result<(), LinkError>;
+    /// Transmit one framed unit.
+    fn send_frame(&mut self, out: Outgoing) -> Result<(), LinkError>;
+    /// Non-blocking read of any ready inbound decoded units.
+    fn drain(&mut self) -> Vec<Decoded>;
+    /// Tear the link down.
+    fn close(&mut self);
+
+    /// Return the most recent outbound unit (already transport-framed), if the
+    /// implementation captured one. Defaults to `None`; the live KISS/AGW
+    /// adapters capture framed bytes so the async writer can emit them.
+    fn take_last_frame(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+}
+
 /// Protocol-agnosticism proof (DESIGN/rewrite.md §3.2): the *same* AX.25
 /// bytes, encoded and decoded through the KISS Link and the AGW Link, come
 /// back identical. A bug that is "KISS-only" or "AGW-only" cannot hide behind
@@ -100,7 +119,7 @@ mod protocol_agnostic_tests {
             bytes: bytes.clone(),
         })
         .unwrap();
-        kiss.feed(&tx.captured_tx());
+        kiss.feed(tx.captured_tx());
         let kiss_decoded = kiss.drain();
 
         // AGW path
@@ -114,7 +133,7 @@ mod protocol_agnostic_tests {
         // AGW data frame: header(36) + payload. Parse out just the AX.25 bytes.
         let mut agw = AgwLink::new("KK6SEN", 0);
         agw.connect("h", 1).unwrap();
-        agw.feed(&agw_src.captured_tx());
+        agw.feed(agw_src.captured_tx());
         let agw_decoded = agw.drain();
 
         // Both produced one inbound unit.
@@ -133,24 +152,5 @@ mod protocol_agnostic_tests {
             }
             other => panic!("agw should give data unit, got {other:?}"),
         }
-    }
-}
-
-/// The single transport contract that every radio link implements.
-pub trait Link: Send {
-    /// Connect to the TNC / Direwolf endpoint described by the connection settings.
-    fn connect(&mut self, _host: &str, _port: u16) -> Result<(), LinkError>;
-    /// Transmit one framed unit.
-    fn send_frame(&mut self, out: Outgoing) -> Result<(), LinkError>;
-    /// Non-blocking read of any ready inbound decoded units.
-    fn drain(&mut self) -> Vec<Decoded>;
-    /// Tear the link down.
-    fn close(&mut self);
-
-    /// Return the most recent outbound unit (already transport-framed), if the
-    /// implementation captured one. Defaults to `None`; the live KISS/AGW
-    /// adapters capture framed bytes so the async writer can emit them.
-    fn take_last_frame(&mut self) -> Option<Vec<u8>> {
-        None
     }
 }

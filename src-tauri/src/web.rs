@@ -385,13 +385,10 @@ async fn invoke(AxState(ctx): AxState<Ctx>, body: String) -> Response {
 /// match this replaced repeated `.await`/`out.clone()`/`.map(...)` plumbing on
 /// every arm, which is where a wrong key or a forgotten map hides.
 ///
-/// Entry shapes:
-///   * `linked "name" => path(args) => map;` — the impl takes
-///     `(state, out, …args)` and is awaited (commands that touch a transport).
-///   * `plain  "name" => path(args) => map;` — takes `(…args)` and is awaited.
-///   * `sync   "name" => path(args) => map;` — takes `(…args)`, no await.
-/// `extras { … }` holds the handful of arms whose value is not a plain
-/// `impl(...).await.map(...)`.
+/// Entry shapes: `linked` (the impl takes `(state, out, …args)` and is awaited
+/// — commands that touch a transport), `plain` (takes `(…args)` and is awaited)
+/// and `sync` (takes `(…args)`, no await). `extras { … }` holds the handful of
+/// arms whose value is not a plain `impl(...).await.map(...)`.
 macro_rules! dispatch_table {
     (
         $cmd:expr, $a:expr, $st:expr, $out:expr;

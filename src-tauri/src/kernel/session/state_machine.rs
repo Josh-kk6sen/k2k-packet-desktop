@@ -246,7 +246,7 @@ impl DeferredOps {
                     }
                 }
                 Effect::Emit(event, payload) => {
-                    let _ = app_handle.emit(event, payload);
+                    app_handle.emit(event, payload);
                 }
             }
         }
@@ -449,7 +449,7 @@ impl Ax25Session {
             deferred.push(Effect::FreeServerSlot(self.loc));
         }
         if !self.invisible {
-            let _ = app_handle.emit(
+            app_handle.emit(
                 "session-disconnected",
                 serde_json::json!({
                     "tab": self.tab,
@@ -514,6 +514,7 @@ impl Ax25Session {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     /// Received REJ: Go-Back-N retransmit from N(R) (kernel state3/4).
     /// When `exit_recovery` is set (poll response in Timer Recovery) the
     /// kernel also clears the retry counter and — if the REJ acks
@@ -559,6 +560,7 @@ impl Ax25Session {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     /// I-frame from the peer — identical processing in Connected (state 3)
     /// and TimerRecovery (state 4): validate N(R), ack outstanding frames,
     /// then accept in-sequence data (T2-delayed or P-bit RR) or latch REJ.
@@ -604,7 +606,7 @@ impl Ax25Session {
                     // config, and the send path).
                     deferred.push(Effect::EngineFeed(self.loc, txt.clone()));
                 } else if !self.invisible {
-                    let _ = app_handle.emit(
+                    app_handle.emit(
                         "session-iframe",
                         serde_json::json!({
                             "tab": self.tab,
@@ -700,7 +702,7 @@ impl Ax25Session {
             let handle = spawn_keepalive(client_arc.clone(), self.loc, app_handle);
             deferred.push(Effect::SpawnKeepalive(self.loc, handle));
             if !self.invisible {
-                let _ = app_handle.emit(
+                app_handle.emit(
                     "session-connected",
                     serde_json::json!({
                         "tab": self.tab,
@@ -753,7 +755,7 @@ impl Ax25Session {
                     self.reset();
                     self.last_rx_time = Some(std::time::Instant::now());
                     if !self.invisible {
-                        let _ = app_handle.emit(
+                        app_handle.emit(
                             "session-connected",
                             serde_json::json!({
                                 "tab": self.tab,
@@ -860,7 +862,7 @@ impl Ax25Session {
                     let handle = spawn_keepalive(client_arc.clone(), self.loc, app_handle);
                     deferred.push(Effect::SpawnKeepalive(self.loc, handle));
                     if !self.invisible {
-                        let _ = app_handle.emit(
+                        app_handle.emit(
                             "session-connected",
                             serde_json::json!({
                                 "tab": self.tab,
@@ -993,7 +995,7 @@ impl Ax25Session {
             self.reset();
             deferred.push(Effect::AbortKeepalive(self.loc));
             if !self.invisible {
-                let _ = app_handle.emit(
+                app_handle.emit(
                     "session-disconnected",
                     serde_json::json!({
                         "tab": self.tab,
@@ -1018,6 +1020,7 @@ impl Ax25Session {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     /// Kernel STATE_0 — disconnected (ax25_std_state0_machine): only SABM/SABME
     /// and DISC get a DM response (we have no listener). Unsolicited I/S
     /// frames are IGNORED — they belong to another session/tab or a
@@ -1068,7 +1071,7 @@ impl Ax25Session {
             self.send_ua(deferred, my_callsign, my_ssid);
             self.state = Ax25ConnState::Connected;
             self.last_rx_time = Some(Instant::now());
-            store.record_heard(&ctx.src);
+            store.record_heard(ctx.src);
             let Some(engine) = self.bbs.as_mut() else {
                 return;
             };
@@ -1160,6 +1163,7 @@ fn dispatch_state(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 /// Run the AX.25 connected-mode state machine against all sessions.
 ///
 /// Decodes the incoming frame once, then dispatches to the per-state

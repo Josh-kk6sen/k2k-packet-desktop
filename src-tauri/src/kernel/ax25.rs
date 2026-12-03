@@ -77,8 +77,8 @@ fn encode_callsign(call: &str, ssid: u8, c_bit: bool, last: bool) -> Vec<u8> {
         buf[i] = (chars[i] as u8) << 1;
     }
     // Pad remaining positions with space << 1
-    for i in chars.len()..6 {
-        buf[i] = b' ' << 1;
+    for b in buf[..6].iter_mut().skip(chars.len()) {
+        *b = b' ' << 1;
     }
     // SSID byte: C/R|1|1|S|S|S|S|EXT  — bits 7=C/R, 6-5=RR=11, 4-1=SSID<<1, 0=EXT
     let mut ssid_byte = (ssid & 0x0F) << 1;
@@ -165,10 +165,10 @@ pub fn decode_address_field(data: &[u8]) -> Option<DecodedAddress> {
     }
     // Extract callsign: each byte shifted right by 1, mask off top bit
     let mut chars = String::with_capacity(6);
-    for i in 0..6 {
-        let c = (data[i] >> 1) & 0x7F;
-        if c >= 32 && c <= 126 {
-            chars.push(c as u8 as char);
+    for &b in &data[..6] {
+        let c = (b >> 1) & 0x7F;
+        if (32..=126).contains(&c) {
+            chars.push(c as char);
         }
     }
     let callsign = chars.trim().to_string();
@@ -254,10 +254,10 @@ pub fn decode_netrom_node(data: &[u8]) -> Option<(String, u8)> {
         return None;
     }
     let mut chars = String::with_capacity(6);
-    for i in 0..6 {
-        let c = (data[i] >> 1) & 0x7F;
-        if c >= 32 && c <= 126 {
-            chars.push(c as u8 as char);
+    for &b in &data[..6] {
+        let c = (b >> 1) & 0x7F;
+        if (32..=126).contains(&c) {
+            chars.push(c as char);
         }
     }
     let callsign = chars.trim().to_string();
@@ -363,6 +363,7 @@ pub fn parse_ax25_frame(data: &[u8]) -> Option<ParsedAx25Frame> {
 
 // ── AX.25 Frame Builders ─────────────────────────────────
 
+#[allow(clippy::too_many_arguments)]
 /// Build a complete AX.25 frame (addresses + control + PID + info bytes).
 ///
 /// This is the lowest-level frame builder — use build_sabm, build_disc, etc. instead.
@@ -409,6 +410,7 @@ pub fn build_disc(dest: &str, dest_ssid: u8, src: &str, src_ssid: u8, digis: &[S
     build_ax25_frame(dest, dest_ssid, src, src_ssid, DISC, 0xF0, &[], digis, true)
 }
 
+#[allow(clippy::too_many_arguments)]
 /// Build an I-frame (Information frame) — carries sequenced data on a connected session.
 ///
 /// N(S) = send sequence number (0-7, modulo 8)
@@ -457,9 +459,7 @@ pub fn info_to_string(info: &[u8]) -> String {
     String::from_utf8(info.to_vec()).unwrap_or_else(|_| {
         info.iter()
             .map(|&b| {
-                if b >= 32 && b <= 126 {
-                    b as char
-                } else if b == b'\r' || b == b'\n' || b == b'\t' {
+                if (32..=126).contains(&b) || b == b'\r' || b == b'\n' || b == b'\t' {
                     b as char
                 } else {
                     '·'

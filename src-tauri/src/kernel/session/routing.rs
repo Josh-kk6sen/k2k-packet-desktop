@@ -91,7 +91,7 @@ pub async fn process_incoming_frame(
         }
     } else {
         // Can't parse as AX.25 — show as raw hex fallback
-        let hex = ax25::fmt_raw_kiss(&payload);
+        let hex = ax25::fmt_raw_kiss(payload);
         let formatted = format!("[RAW] {}", hex);
         emit_unproto_frame(
             app_handle.as_ref(),
@@ -142,22 +142,22 @@ async fn emit_netrom_frame(
                 info.len()
             )
         };
-        let digi_labels: Vec<String> = ax25::fmt_digi_labels(&digis);
+        let digi_labels: Vec<String> = ax25::fmt_digi_labels(digis);
         emit_unproto_frame(
             app_handle.as_ref(),
-            &src_label,
-            &dest_label,
+            src_label,
+            dest_label,
             &netrom_display,
             &netrom_display,
             "NET/ROM",
             &digi_labels,
             &radio_header,
-            &raw_kiss_hex,
+            raw_kiss_hex,
             false,
         );
     } else {
         // NET/ROM parse failed — show raw hex
-        let hex = ax25::fmt_raw_kiss(&info);
+        let hex = ax25::fmt_raw_kiss(info);
         let radio_header = if via_str.is_empty() {
             format!(
                 "radio: fm {} to {} ctl NET/ROM pid={}(NET/ROM) len {}",
@@ -177,22 +177,23 @@ async fn emit_netrom_frame(
             )
         };
         let netrom_display = format!("[NET/ROM] {}", hex);
-        let digi_labels: Vec<String> = ax25::fmt_digi_labels(&digis);
+        let digi_labels: Vec<String> = ax25::fmt_digi_labels(digis);
         emit_unproto_frame(
             app_handle.as_ref(),
-            &src_label,
-            &dest_label,
+            src_label,
+            dest_label,
             &netrom_display,
             &netrom_display,
             "NET/ROM",
             &digi_labels,
             &radio_header,
-            &raw_kiss_hex,
+            raw_kiss_hex,
             false,
         );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 /// Handle a regular AX.25 frame (not NET/ROM) — emit to monitor + run state machine.
 /// Build a linpac-style radio header line like:
 async fn handle_ax25_frame(
@@ -266,17 +267,17 @@ async fn handle_ax25_frame(
         type_info.clone()
     };
 
-    let digi_labels: Vec<String> = ax25::fmt_digi_labels(&digis);
+    let digi_labels: Vec<String> = ax25::fmt_digi_labels(digis);
     emit_unproto_frame(
         app_handle.as_ref(),
-        &src_label,
-        &dest_label,
+        src_label,
+        dest_label,
         &display_info,
         &formatted,
         frame_type,
         &digi_labels,
         &radio_header,
-        &raw_kiss_hex,
+        raw_kiss_hex,
         false,
     );
 
@@ -494,7 +495,7 @@ async fn emit_chat_connected(
     if !s.is_chat() || s.state != Ax25ConnState::Connected {
         return;
     }
-    let _ = app_handle.emit(
+    app_handle.emit(
         "session-connected",
         serde_json::json!({
             "tab": s.tab,
@@ -504,6 +505,7 @@ async fn emit_chat_connected(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 /// Route an inbound frame addressed to one of the listeners (KISS mode).
 ///
 /// Server sessions live in the `server_sessions` pool and ride the SAME

@@ -123,12 +123,12 @@ jobs:
             librsvg2-dev \
             pkg-config
 
-      # Fails on clippy errors. Warnings are reported but not fatal: the tree
-      # currently carries ~109 of them. Flip to `-- -D warnings` once that
-      # backlog is cleared.
+      # Fails on any clippy warning. The ~109-warning backlog was cleared, so
+      # the baseline is zero and a new warning is a build failure. (If a future
+      # stable clippy adds a lint, fix or allow it here then.)
       - name: cargo clippy
         working-directory: src-tauri
-        run: cargo clippy --all-targets --message-format short
+        run: cargo clippy --all-targets --message-format short -- -D warnings
 
       # The tree is rustfmt-clean as of the "style: cargo fmt" commit, and the
       # autoformat hook keeps it that way locally. This stops it drifting.

@@ -202,12 +202,9 @@ fn split_prompt(line: &str) -> Vec<String> {
     if after.is_empty() {
         return vec![line.to_string()];
     }
-    let mut out = Vec::with_capacity(2);
     // The prompt keeps its own line; indentation before it belongs there, not to
     // the sentence that follows.
-    out.push(PROMPT.to_string());
-    out.push(after.to_string());
-    out
+    vec![PROMPT.to_string(), after.to_string()]
 }
 
 fn spawn_reader(

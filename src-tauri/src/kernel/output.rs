@@ -77,6 +77,7 @@ impl KernelOutput for NullOutput {
     fn refresh_bbs_setup(&self) {}
 }
 
+#[allow(clippy::too_many_arguments)]
 /// Convenience: build + deliver an unproto-panel frame through the sink.
 pub fn emit_unproto_frame(
     out: &dyn KernelOutput,

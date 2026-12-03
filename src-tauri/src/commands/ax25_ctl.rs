@@ -60,7 +60,7 @@ pub async fn ax25_connect_impl(
 
     // Notify frontend that we're connecting
     if !c.info.sessions[tab].invisible {
-        let _ = app_handle.emit(
+        app_handle.emit(
             "session-connecting",
             serde_json::json!({
                 "tab": tab,
@@ -79,7 +79,7 @@ pub async fn ax25_connect_impl(
     );
     c.info.sessions[tab].sabm_handle = Some(sabm_handle);
 
-    return Ok(());
+    Ok(())
 }
 
 // ── AX.25 Send I-Frame ──────────────────────────────────
@@ -173,7 +173,7 @@ pub async fn ax25_send_iframe_impl(
 
     // Emit sent event to the frontend
     if !invisible {
-        let _ = app_handle.emit(
+        app_handle.emit(
             "session-sent",
             serde_json::json!({
                 "tab": tab,
@@ -184,7 +184,7 @@ pub async fn ax25_send_iframe_impl(
 
     // Show retry countdown immediately (not after first T1 timeout)
     if !invisible {
-        let _ = app_handle.emit(
+        app_handle.emit(
             "session-retry",
             serde_json::json!({
                 "tab": tab,
@@ -196,7 +196,7 @@ pub async fn ax25_send_iframe_impl(
         );
     }
 
-    return Ok(());
+    Ok(())
 }
 
 // ── AX.25 Disconnect (DISC) ─────────────────────────────
@@ -276,7 +276,7 @@ pub async fn ax25_disconnect_impl(
     // Clear the tab NOW — the frontend blanks on session-disconnected, so
     // the session snaps shut immediately instead of waiting for the UA.
     if !session.invisible {
-        let _ = app_handle.emit(
+        app_handle.emit(
             "session-disconnected",
             serde_json::json!({
                 "tab": tab, "reason": "Disconnect requested",
@@ -295,7 +295,7 @@ pub async fn ax25_disconnect_impl(
     );
     session.disc_handle = Some(disc_handle);
 
-    return Ok(());
+    Ok(())
 }
 
 // ── AX.25 Send UI Frame ─────────────────────────────────
@@ -342,7 +342,7 @@ pub async fn ax25_send_ui_impl(
     );
     let raw_kiss = ax25::fmt_raw_kiss(&ui);
 
-    let _ = app_handle.emit(
+    app_handle.emit(
         "ui-sent",
         serde_json::json!({
             "dest": dest,
@@ -352,7 +352,7 @@ pub async fn ax25_send_ui_impl(
         }),
     );
 
-    return Ok(());
+    Ok(())
 }
 
 // ── KISS Disconnect ─────────────────────────────────────
@@ -427,13 +427,13 @@ pub async fn agw_ax25_connect_impl(
     }
 
     if !c.info.sessions[tab].invisible {
-        let _ = app_handle.emit(
+        app_handle.emit(
             "session-connecting",
             serde_json::json!({ "tab": tab, "remote": remote, "remote_ssid": remote_ssid }),
         );
     }
 
-    return Ok(());
+    Ok(())
 }
 
 // ── AGW Send Connected Data ──────────────────────────────
@@ -507,12 +507,12 @@ pub async fn agw_send_data_impl(
 
     // The session-sent event below still drives the connected-mode message window.
     if !c.info.sessions[tab].invisible {
-        let _ = app_handle.emit(
+        app_handle.emit(
             "session-sent",
             serde_json::json!({ "tab": tab, "text": text }),
         );
     }
-    return Ok(());
+    Ok(())
 }
 
 // ── AGW Disconnect Session ──────────────────────────────
@@ -553,7 +553,7 @@ pub async fn agw_send_ui_impl(
     // NOTE: no app-side sent echo here — AGWPE mode relies on the TNC's
     // RSP_OWN_TX echo so each transmission appears exactly once in the panel.
 
-    return Ok(());
+    Ok(())
 }
 
 // ── AGW Disconnect from Server ──────────────────────────
@@ -624,7 +624,7 @@ pub(crate) fn spawn_connect_retry(
             let delay_ms = if retry_num == 1 {
                 t1_ms
             } else {
-                session::kernel_t1_ms(t1_ms, (retry_num - 1) as u8)
+                session::kernel_t1_ms(t1_ms, retry_num - 1)
             };
             tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
             let mut c = client_arc.lock().await;
@@ -660,7 +660,7 @@ pub(crate) fn spawn_connect_retry(
                 s.state = session::Ax25ConnState::Disconnected;
                 s.pending_ns = None;
                 if !s.invisible {
-                    let _ = app_handle.emit(
+                    app_handle.emit(
                         "session-disconnected",
                         serde_json::json!(
                         {"tab": loc.index(), "reason": target.timeout_reason()}),
@@ -676,7 +676,7 @@ pub(crate) fn spawn_connect_retry(
                 s.state = session::Ax25ConnState::Disconnected;
                 s.pending_ns = None;
                 if !s.invisible {
-                    let _ = app_handle.emit(
+                    app_handle.emit(
                         "session-disconnected",
                         serde_json::json!(
                         {"tab": loc.index(), "reason": target.timeout_reason()}),
@@ -698,6 +698,7 @@ pub(crate) fn spawn_connect_retry(
 // based on the protocol stored in TcpClient. New frontend code
 // can call these instead of the protocol-specific variants.
 
+#[allow(clippy::too_many_arguments)]
 pub async fn connect_to_server_impl(
     state: &session::AppState,
     app_handle: crate::app::Out,

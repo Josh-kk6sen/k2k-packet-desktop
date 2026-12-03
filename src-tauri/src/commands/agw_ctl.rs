@@ -5,6 +5,7 @@
 
 use super::*;
 
+#[allow(clippy::too_many_arguments)]
 pub async fn agw_connect_impl(
     state: &session::AppState,
     app_handle: crate::app::Out,
@@ -102,7 +103,7 @@ pub async fn agw_connect_impl(
         conns.push(client_arc);
     }
 
-    let _ = app_handle.emit("tnc-connected", serde_json::json!({ "id": id }));
+    app_handle.emit("tnc-connected", serde_json::json!({ "id": id }));
     Ok(())
 }
 
@@ -208,7 +209,7 @@ pub(crate) async fn on_agw_connected(
                     tab + 1
                 ));
                 drop(c);
-                let _ = app_handle.emit(
+                app_handle.emit(
                     "session-connected",
                     serde_json::json!({
                         "tab": tab,
@@ -356,7 +357,7 @@ pub(crate) async fn on_agw_connected(
     }
 
     if !invisible {
-        let _ = app_handle.emit(
+        app_handle.emit(
             "session-connected",
             serde_json::json!({
                 "tab": tab, "remote": remote_call, "remote_ssid": remote_ssid,
@@ -370,7 +371,7 @@ pub(crate) async fn on_agw_data(
     frame: &agw::AgwFrame,
     client: &Arc<Mutex<session::TcpClient>>,
     app_handle: &crate::app::Out,
-    tab_map: &mut Vec<agw::TabMapping>,
+    tab_map: &mut [agw::TabMapping],
 ) {
     // ── Message board: feed the engine ──
     // DIRECTIONAL, matching the KISS path (route_bbs_frame gates on
@@ -410,12 +411,12 @@ pub(crate) async fn on_agw_data(
                     c.bbs.server_sessions[i].as_ref().map(|s| s.tab)
                 };
                 if let Some(tab) = tab {
-                    let _ = app_handle.emit(
+                    app_handle.emit(
                         "session-iframe",
                         serde_json::json!({ "tab": tab, "text": text, "ns": 0 }),
                     );
                     if session::is_bell_command(&text) {
-                        let _ = app_handle.emit("chat-bell", serde_json::json!({ "tab": tab }));
+                        app_handle.emit("chat-bell", serde_json::json!({ "tab": tab }));
                     }
                 }
                 return;
@@ -506,7 +507,7 @@ pub(crate) async fn on_agw_data(
             tab < c.info.sessions.len() && c.info.sessions[tab].invisible
         };
         if !invisible {
-            let _ = app_handle.emit(
+            app_handle.emit(
                 "session-iframe",
                 serde_json::json!({
                     "tab": tab, "text": text, "ns": 0,
@@ -551,7 +552,7 @@ pub(crate) async fn on_agw_disconnected(
             c.bbs.server_sessions[i] = None;
             drop(c);
             if let Some(tab) = tab {
-                let _ = app_handle.emit(
+                app_handle.emit(
                     "session-disconnected",
                     serde_json::json!({ "tab": tab, "reason": "Disconnected" }),
                 );
@@ -580,7 +581,7 @@ pub(crate) async fn on_agw_disconnected(
             }
         }
         if !invisible {
-            let _ = app_handle.emit(
+            app_handle.emit(
                 "session-disconnected",
                 serde_json::json!({
                     "tab": tab, "reason": "Remote disconnected",
@@ -601,7 +602,7 @@ pub(crate) async fn on_agw_disconnected(
                 s.remote_ssid = 0;
                 s.reset();
                 if !s.invisible {
-                    let _ = app_handle.emit(
+                    app_handle.emit(
                         "session-disconnected",
                         serde_json::json!({
                             "tab": tab, "reason": "Failed to connect",
@@ -618,7 +619,7 @@ pub(crate) async fn on_agw_disconnected(
 pub(crate) fn on_agw_register_result(frame: &agw::AgwFrame, app_handle: &crate::app::Out) {
     let success = frame.data.first().copied().unwrap_or(0) == 1;
     if success {
-        let _ = app_handle.emit(
+        app_handle.emit(
             "system-message",
             serde_json::json!({
                 "text": format!("AGW registered: {}", frame.call_from.trim()),
@@ -818,7 +819,7 @@ pub(crate) async fn on_agw_own_tx(frame: &agw::AgwFrame, app_handle: &crate::app
 /// RSP_ERROR — AGWPE engine reported an error.
 pub(crate) fn on_agw_error(frame: &agw::AgwFrame, app_handle: &crate::app::Out) {
     let err = String::from_utf8_lossy(&frame.data).to_string();
-    let _ = app_handle.emit(
+    app_handle.emit(
         "system-message",
         serde_json::json!({ "text": format!("AGW: {}", err) }),
     );
@@ -942,27 +943,6 @@ pub(crate) fn dest_is_board(
     ct == bbs_call && cts == bbs_ssid
 }
 
-#[cfg(test)]
-mod agw_bbs_direction_tests {
-    use super::*;
-
-    /// dest_is_board must distinguish the frame DIRECTION: only frames whose
-    /// destination (call_to) is the board are client→board input. The board's
-    /// own reply frames looped back through a digipeater have the board as the
-    /// SOURCE (call_to = client), so they must NOT be considered board input.
-    #[test]
-    fn dest_is_board_requires_destination_is_board() {
-        // Client → board: dest is the board, so it's real board input.
-        assert!(dest_is_board(true, "KK6SEN", 1, "KK6SEN-1"));
-        assert!(dest_is_board(true, "KK6SEN", 1, "KK6SEN-1 "));
-        // Board → client (self-connect echo through digi): dest is the client,
-        // so it must NOT be fed to the board engine as input.
-        assert!(!dest_is_board(true, "KK6SEN", 1, "KK6SEN"));
-        // Board disabled → nothing is board input.
-        assert!(!dest_is_board(false, "KK6SEN", 1, "KK6SEN-1"));
-    }
-}
-
 /// Send one BBS output line as an AGW data frame from the board callsign,
 /// with an unproto-monitor echo (AGW mode has no KISS TX echo).
 pub(crate) async fn agw_bbs_send_line(
@@ -1077,7 +1057,7 @@ pub async fn agw_disconnect_impl(
         c.bbs.server_sessions[i] = None;
         drop(c);
         if let Some(t) = tab_no {
-            let _ = app_handle.emit(
+            app_handle.emit(
                 "session-disconnected",
                 serde_json::json!({ "tab": t, "reason": "Disconnect requested" }),
             );
@@ -1089,7 +1069,7 @@ pub async fn agw_disconnect_impl(
     c.info.sessions[tab].remote.clear();
     c.info.sessions[tab].pending_ns = None;
 
-    return Ok(());
+    Ok(())
 }
 
 // ── AGW Send UI Frame ───────────────────────────────────
@@ -1106,10 +1086,31 @@ pub async fn agw_disconnect_server_impl(
     if !found {
         return Err("Connection not found".to_string());
     }
-    let _ = app_handle.emit(
+    app_handle.emit(
         "tnc-disconnected",
         serde_json::json!({ "id": id, "reason": "operator" }),
     );
     log_line(&format!("AGWPE link closed by operator: {id}"));
     Ok(())
+}
+
+#[cfg(test)]
+mod agw_bbs_direction_tests {
+    use super::*;
+
+    /// dest_is_board must distinguish the frame DIRECTION: only frames whose
+    /// destination (call_to) is the board are client→board input. The board's
+    /// own reply frames looped back through a digipeater have the board as the
+    /// SOURCE (call_to = client), so they must NOT be considered board input.
+    #[test]
+    fn dest_is_board_requires_destination_is_board() {
+        // Client → board: dest is the board, so it's real board input.
+        assert!(dest_is_board(true, "KK6SEN", 1, "KK6SEN-1"));
+        assert!(dest_is_board(true, "KK6SEN", 1, "KK6SEN-1 "));
+        // Board → client (self-connect echo through digi): dest is the client,
+        // so it must NOT be fed to the board engine as input.
+        assert!(!dest_is_board(true, "KK6SEN", 1, "KK6SEN"));
+        // Board disabled → nothing is board input.
+        assert!(!dest_is_board(false, "KK6SEN", 1, "KK6SEN-1"));
+    }
 }

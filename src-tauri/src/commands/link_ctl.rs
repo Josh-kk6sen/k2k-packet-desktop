@@ -5,6 +5,7 @@
 
 use super::*;
 
+#[allow(clippy::too_many_arguments)]
 pub async fn kiss_connect_impl(
     state: &session::AppState,
     app_handle: crate::app::Out,
@@ -106,13 +107,14 @@ pub(crate) async fn finish_connect(
     }
 
     // Notify frontend
-    let _ = app_handle.emit("tnc-connected", serde_json::json!({ "id": id }));
+    app_handle.emit("tnc-connected", serde_json::json!({ "id": id }));
 
     Ok(())
 }
 
 // ── Serial KISS (local hardware TNC) ─────────────────────
 
+#[allow(clippy::too_many_arguments)]
 /// Connection ids whose session actually put the TNC into KISS.
 ///
 /// Connect to a hardware TNC on a serial port and speak KISS to it.
@@ -302,7 +304,7 @@ pub async fn kiss_disconnect_impl(
     } else {
         format!("{host}:{port}")
     };
-    let _ = app_handle.emit(
+    app_handle.emit(
         "tnc-disconnected",
         serde_json::json!({
             "id": id,

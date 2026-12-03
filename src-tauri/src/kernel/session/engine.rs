@@ -112,15 +112,9 @@ pub(crate) fn run_engine_lines(
     }
     let mut out_lines: Vec<String> = Vec::new();
     let mut hangup = false;
-    loop {
-        let line = match session.rx_buffer.find(['\r', '\n']) {
-            Some(idx) => {
-                let l = session.rx_buffer[..idx].to_string();
-                session.rx_buffer.drain(..=idx);
-                l
-            }
-            None => break,
-        };
+    while let Some(idx) = session.rx_buffer.find(['\r', '\n']) {
+        let line = session.rx_buffer[..idx].to_string();
+        session.rx_buffer.drain(..=idx);
         let reply = engine.handle_line(&line, store, cfg);
         if reply.hangup {
             hangup = true;

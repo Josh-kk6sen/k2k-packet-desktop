@@ -80,7 +80,7 @@ fn data_ctx(digis: &[(String, u8, bool)]) -> FrameCtx<'_> {
         dest: "KK6SEN",
         dest_ssid: 0,
         control: 0x00,
-        info: &[b'h', b'i'],
+        info: b"hi",
         frame_type: "I00-",
         digis,
         pf: false,
@@ -180,7 +180,7 @@ fn multi_hop_via_accepts_when_nearest_hop_repeated() {
             dest: "KK6SEN",
             dest_ssid: 0,
             control: 0x00,
-            info: &[b'h', b'i'],
+            info: b"hi",
             frame_type: "I00-",
             digis,
             pf: false,
@@ -268,7 +268,7 @@ fn multi_hop_via_accepts_when_nearest_hop_repeated() {
         digis, &s.digis,
         "RR routed through BOTH digis, not just nearest"
     );
-    assert_eq!(*pf_bit, false);
+    assert!(!(*pf_bit));
     assert_eq!(*nr, 0);
 }
 
@@ -616,7 +616,7 @@ fn pack_keeps_blank_lines() {
 #[test]
 fn pack_uses_every_byte_up_to_the_limit() {
     let exact = "x".repeat(248);
-    let frames = pack_bbs_lines(&[exact.clone()], LIMIT);
+    let frames = pack_bbs_lines(std::slice::from_ref(&exact), LIMIT);
     assert_eq!(frames.len(), 1);
     assert_eq!(frames[0].len() + 2, LIMIT);
 }

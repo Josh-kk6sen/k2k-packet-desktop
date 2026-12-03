@@ -417,10 +417,10 @@ fn sanitize_message_board(s: &mut AppSettings) {
 /// missing) falls through to the disk path and returns defaults.
 type SettingsStamp = (Option<std::time::SystemTime>, u64);
 
-fn settings_cache() -> &'static std::sync::Mutex<Option<(Option<SettingsStamp>, AppSettings)>> {
-    static CACHE: std::sync::OnceLock<
-        std::sync::Mutex<Option<(Option<SettingsStamp>, AppSettings)>>,
-    > = std::sync::OnceLock::new();
+type SettingsCache = std::sync::Mutex<Option<(Option<SettingsStamp>, AppSettings)>>;
+
+fn settings_cache() -> &'static SettingsCache {
+    static CACHE: std::sync::OnceLock<SettingsCache> = std::sync::OnceLock::new();
     CACHE.get_or_init(|| std::sync::Mutex::new(None))
 }
 
@@ -731,6 +731,8 @@ pub async fn save_window_state(
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures set fields one at a time for readability.
+    #![allow(clippy::field_reassign_with_default)]
     use super::*;
 
     /// The JS frontend sends camelCase keys (unprotoTo / unprotoVia) and expects

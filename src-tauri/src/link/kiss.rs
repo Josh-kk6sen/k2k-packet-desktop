@@ -29,6 +29,11 @@ use crate::link::{Decoded, Incoming, Link, LinkError, Outgoing};
 /// This is the transport half of the seam: it knows KISS framing but nothing
 /// about AX.25 session semantics, so the same adapter serves client and server
 /// roles and is trivially unit-testable with no socket.
+///
+/// The TX sink is boxed so the adapter stays transport-agnostic: the caller
+/// supplies something that consumes framed bytes.
+type TxSink = Box<dyn FnMut(&[u8]) + Send>;
+
 pub struct KissLink {
     host: String,
     port: u16,
@@ -36,7 +41,7 @@ pub struct KissLink {
     /// Inbound KISS bytes awaiting decode into frames (transport buffer).
     rx_buffer: Vec<u8>,
     /// Optional TX sink; when `None`, `send_frame` buffers instead.
-    tx_sink: Option<Box<dyn FnMut(&[u8]) + Send>>,
+    tx_sink: Option<TxSink>,
     /// Outbound KISS bytes captured when no sink is attached (for tests).
     captured_tx: Vec<u8>,
 }
@@ -91,7 +96,7 @@ impl KissLink {
                 // A segment (between FENDs) is a KISS frame: drop its leading
                 // port/command byte, unescape the rest.
                 if !seg.is_empty() {
-                    if seg.len() >= 1 {
+                    if !seg.is_empty() {
                         let payload = &seg[1..]; // skip port/command byte
                         let frame = kiss_unescape(payload);
                         if !frame.is_empty() {

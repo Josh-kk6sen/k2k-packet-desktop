@@ -217,12 +217,7 @@ pub fn build_kiss_frame(port: u8, data: &[u8]) -> Vec<u8> {
 /// FEND or FESC in practice. If it did, the spec's "all implementations must
 /// ignore unsupported commands" rule means the TNC would silently disregard it.
 pub fn build_kiss_command(port: u8, command: u8, param: u8) -> Vec<u8> {
-    let mut frame = Vec::with_capacity(4);
-    frame.push(FEND);
-    frame.push((port << 4) | (command & 0x0F));
-    frame.push(param);
-    frame.push(FEND);
-    frame
+    vec![FEND, (port << 4) | (command & 0x0F), param, FEND]
 }
 
 /// Send a KISS command frame to configure the TNC (TXDELAY, P, SlotTime, etc.).

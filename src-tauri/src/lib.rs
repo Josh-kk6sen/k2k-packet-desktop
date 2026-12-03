@@ -275,7 +275,7 @@ pub fn run() {
             }
 
             // Restore saved window position/size from last session
-            let _ = restore_window_state(&handle);
+            let _ = restore_window_state(handle);
 
             // Same backend-owned link as headless mode: auto-connect (and
             // re-dial after a link drop) runs in-process, not in the page.
@@ -288,37 +288,34 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             use tauri::WindowEvent;
-            match event {
-                WindowEvent::CloseRequested { .. } => {
-                    // Save window geometry before closing so we can restore it next launch.
-                    // Skip when hidden (minimized to tray / off-screen) — the geometry
-                    // saved would be stale and the restore would pop the window back
-                    // at the wrong position.
-                    if !window.is_visible().unwrap_or(false) {
-                        return;
-                    }
-                    let maximized = window.is_maximized().unwrap_or(false);
-                    let Some(size) = window.outer_size().ok() else {
-                        return;
-                    };
-                    // Never persist a degenerate size (a minimized/hidden
-                    // window can report 0x0). Saving that is what hides the
-                    // app on the next launch.
-                    if size.width < settings::MIN_WIN_W || size.height < settings::MIN_WIN_H {
-                        return;
-                    }
-                    let Some(pos) = window.outer_position().ok() else {
-                        return;
-                    };
-                    let _ = settings::save_window_state_sync(
-                        size.width,
-                        size.height,
-                        pos.x,
-                        pos.y,
-                        maximized,
-                    );
+            if let WindowEvent::CloseRequested { .. } = event {
+                // Save window geometry before closing so we can restore it next launch.
+                // Skip when hidden (minimized to tray / off-screen) — the geometry
+                // saved would be stale and the restore would pop the window back
+                // at the wrong position.
+                if !window.is_visible().unwrap_or(false) {
+                    return;
                 }
-                _ => {}
+                let maximized = window.is_maximized().unwrap_or(false);
+                let Some(size) = window.outer_size().ok() else {
+                    return;
+                };
+                // Never persist a degenerate size (a minimized/hidden
+                // window can report 0x0). Saving that is what hides the
+                // app on the next launch.
+                if size.width < settings::MIN_WIN_W || size.height < settings::MIN_WIN_H {
+                    return;
+                }
+                let Some(pos) = window.outer_position().ok() else {
+                    return;
+                };
+                let _ = settings::save_window_state_sync(
+                    size.width,
+                    size.height,
+                    pos.x,
+                    pos.y,
+                    maximized,
+                );
             }
         })
         .run(tauri::generate_context!())
