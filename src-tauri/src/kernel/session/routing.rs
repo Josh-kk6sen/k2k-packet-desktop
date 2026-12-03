@@ -632,12 +632,13 @@ async fn route_server_frame(
         // Room — create the Server-role session in state 0; the kernel
         // accept (A4) sends UA, records heard, and queues either the board
         // banner + prompt or the chat tab's connected event.
-        let free = c
-            .bbs
-            .server_sessions
-            .iter()
-            .position(|s| s.is_none())
-            .unwrap();
+        let Some(free) = c.bbs.server_sessions.iter().position(|s| s.is_none()) else {
+            // Unreachable: `capped` above returns when the pool is full, so a
+            // free slot always exists here. Stay graceful rather than panic if
+            // that guard ever moves.
+            crate::commands::log_line("BBS: SABM accepted but no free pool slot");
+            return;
+        };
         let digi_calls: Vec<String> = digis
             .iter()
             .map(|(d, s, _)| ax25::fmt_call(d, *s))

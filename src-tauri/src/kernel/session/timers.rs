@@ -26,10 +26,9 @@ pub fn kernel_t1_ms(t1_ms: u64, n2count: u8) -> u64 {
 /// otherwise V(A) == V(S).
 pub fn nr_valid(session: &Ax25Session, nr: u8) -> bool {
     let vs = session.ns;
-    if session.pending_ns.is_none() {
+    let Some(mut vc) = session.pending_ns else {
         return nr == vs;
-    }
-    let mut vc = session.pending_ns.unwrap();
+    };
     loop {
         if nr == vc {
             return true;
@@ -230,13 +229,17 @@ pub fn spawn_keepalive(
                 // Kernel ax25_std_t3timer: n2count = 0; transmit_enquiry; state = 4.
                 // The T1 recovery timer takes over supervision from here.
                 {
-                    let s = c.session_mut(loc).unwrap();
+                    let Some(s) = c.session_mut(loc) else {
+                        break;
+                    };
                     s.n2count = 0;
                 }
                 let ok = send_rr_enquiry(&mut c, loc, &app_handle).await;
                 if ok {
                     {
-                        let s = c.session_mut(loc).unwrap();
+                        let Some(s) = c.session_mut(loc) else {
+                            break;
+                        };
                         s.state = Ax25ConnState::TimerRecovery;
                     }
                     ensure_recovery_timer(&mut c, &client, loc, &app_handle);
@@ -291,12 +294,16 @@ pub fn spawn_recovery_timer(
                 Ax25ConnState::Connected if pending => {
                     // Kernel state 3 T1 expiry: n2count = 1; transmit_enquiry; state 4
                     {
-                        let s = c.session_mut(loc).unwrap();
+                        let Some(s) = c.session_mut(loc) else {
+                            break;
+                        };
                         s.n2count = 1;
                     }
                     let _ = send_rr_enquiry(&mut c, loc, &app_handle).await;
                     {
-                        let s = c.session_mut(loc).unwrap();
+                        let Some(s) = c.session_mut(loc) else {
+                            break;
+                        };
                         s.state = Ax25ConnState::TimerRecovery;
                         if !s.invisible {
                             app_handle.emit(

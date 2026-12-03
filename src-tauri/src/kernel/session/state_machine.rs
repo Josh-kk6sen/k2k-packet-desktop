@@ -266,7 +266,10 @@ async fn retransmit_pending(
         let Some(s) = c.session_ref(loc) else {
             return;
         };
-        if s.pending_ns.is_none() || s.pending_text.is_empty() {
+        let Some(pending_ns) = s.pending_ns else {
+            return;
+        };
+        if s.pending_text.is_empty() {
             return;
         }
         (
@@ -274,7 +277,7 @@ async fn retransmit_pending(
             s.remote_ssid,
             s.digis.clone(),
             s.nr,
-            s.pending_ns.unwrap(),
+            pending_ns,
             s.pending_text.clone(),
         )
     };
