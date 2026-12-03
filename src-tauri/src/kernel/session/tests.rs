@@ -1,6 +1,8 @@
 // ── Tests (AX.25 session) ─────────────────────────────────
+//
+// Part of the `kernel::session` module (split for readability); the module
+// root re-exports everything, so these tests see the same names as before.
 
-use super::*;
 // ── Tests ─────────────────────────────────────────────────
 //
 // Phase A4: state-0 server SABM accept + client-path preservation.

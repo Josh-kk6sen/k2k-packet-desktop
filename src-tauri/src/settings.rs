@@ -1144,3 +1144,190 @@ mod window_geometry_tests {
         assert!(!geometry_visible_on(2000, 300, &monitors));
     }
 }
+
+// ── Settings schema coverage ────────────────────────────────
+//
+// The settings schema is hand-maintained in four places: the `AppSettings`
+// struct above (the wire/disk shape), the front-end `DEFAULT_SETTINGS`
+// (src/app/core.js), the `SETTING_FIELDS` DOM spec (src/app/settings.js) and
+// the `set-*` form ids in index.html. Nothing cross-checks them, so a setting
+// can be added on one side and silently never read, or a field named in JS can
+// reference a DOM id that does not exist (the control silently no-ops). This
+// test is the drift guard — the settings equivalent of COMMAND_SURFACE.
+//
+// The two allowlists below are the only hand-maintained part, and they are
+// deliberately explicit: a new field must either be wired to a control or be
+// added here with a reason.
+#[cfg(test)]
+mod settings_surface_tests {
+    use std::collections::BTreeSet;
+
+    const SETTINGS_RS: &str = include_str!("settings.rs");
+    const CORE_JS: &str = include_str!("../../src/app/core.js");
+    const SETTINGS_JS: &str = include_str!("../../src/app/settings.js");
+    const INDEX_HTML: &str = include_str!("../../index.html");
+
+    /// AppSettings fields with no Settings-modal control.
+    const NO_UI_FIELDS: &[&str] = &[
+        "fontSize",         // legacy px size (superseded by appFontSize)
+        "monFontSize",      // legacy monitor px size
+        "messageBoardSsid", // composed with messageBoardCallsign into one input
+        "tncConsoleGeom",   // TNC console window geometry (saved by the console)
+        "unprotoColors",    // per-theme colors, edited by font-colors.js
+        "unprotoTo",        // last Unproto To: — persisted, not a settings field
+        "unprotoVia",       // last Unproto Via: — persisted, not a settings field
+        "windowWidth",
+        "windowHeight",
+        "windowX",
+        "windowY",
+        "windowMaximized",
+    ];
+
+    /// Front-end-only state, never serialized to Rust.
+    const FRONTEND_ONLY_KEYS: &[&str] = &["maxLines"];
+
+    fn camel(s: &str) -> String {
+        let mut it = s.split('_');
+        let mut out = it.next().unwrap_or("").to_string();
+        for p in it {
+            let mut c = p.chars();
+            if let Some(f) = c.next() {
+                out.extend(f.to_uppercase());
+                out.push_str(c.as_str());
+            }
+        }
+        out
+    }
+
+    /// camelCase names of every field of `AppSettings`, read from the struct.
+    fn rust_fields() -> BTreeSet<String> {
+        let start = SETTINGS_RS
+            .find("pub struct AppSettings {")
+            .expect("AppSettings struct");
+        let rest = &SETTINGS_RS[start..];
+        let end = rest.find("\n}").expect("end of AppSettings struct");
+        let mut set = BTreeSet::new();
+        for line in rest[..end].lines() {
+            if let Some(r) = line.trim_start().strip_prefix("pub ") {
+                if let Some(name) = r.split(':').next() {
+                    let name = name.trim();
+                    if !name.is_empty() && name.split_whitespace().count() == 1 {
+                        set.insert(camel(name));
+                    }
+                }
+            }
+        }
+        set
+    }
+
+    /// Keys of the JS object literal that starts at `marker` (ends at newline+`};`).
+    fn js_object_keys(marker: &str) -> BTreeSet<String> {
+        let start = CORE_JS.find(marker).expect("object marker");
+        let rest = &CORE_JS[start..];
+        let end = rest.find("\n};").expect("end of object literal");
+        let block = &rest[..end];
+        let mut set = BTreeSet::new();
+        for (i, ch) in block.char_indices() {
+            if ch == ':' {
+                let ident: String = block[..i]
+                    .chars()
+                    .rev()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                if ident
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic())
+                {
+                    set.insert(ident);
+                }
+            }
+        }
+        set
+    }
+
+    /// Every quoted value following `marker` inside the SETTING_FIELDS array.
+    fn setting_field_values(marker: &str) -> Vec<String> {
+        let start = SETTINGS_JS
+            .find("export const SETTING_FIELDS")
+            .expect("SETTING_FIELDS");
+        let rest = &SETTINGS_JS[start..];
+        let end = rest.find("\n];").expect("end of SETTING_FIELDS");
+        let block = &rest[..end];
+        let mut out = Vec::new();
+        let mut cursor = block;
+        while let Some(i) = cursor.find(marker) {
+            let after = &cursor[i + marker.len()..];
+            match after.find('"') {
+                Some(j) => {
+                    out.push(after[..j].to_string());
+                    cursor = &after[j..];
+                }
+                None => break,
+            }
+        }
+        out
+    }
+
+    /// `set-*` ids declared in index.html.
+    fn dom_setting_ids() -> BTreeSet<String> {
+        let mut set = BTreeSet::new();
+        let mut cursor = INDEX_HTML;
+        while let Some(i) = cursor.find("id=\"set-") {
+            let after = &cursor[i + 4..];
+            if let Some(j) = after.find('"') {
+                set.insert(after[..j].to_string());
+                cursor = &after[j..];
+            } else {
+                break;
+            }
+        }
+        set
+    }
+
+    #[test]
+    fn every_frontend_setting_key_exists_in_the_rust_struct() {
+        let rust = rust_fields();
+        let allowed: BTreeSet<String> = FRONTEND_ONLY_KEYS.iter().map(|s| s.to_string()).collect();
+        for key in js_object_keys("export const DEFAULT_SETTINGS") {
+            assert!(
+                rust.contains(&key) || allowed.contains(&key),
+                "DEFAULT_SETTINGS key `{key}` is not an AppSettings field \
+                 (add the field, or list it in FRONTEND_ONLY_KEYS)"
+            );
+        }
+        for key in setting_field_values("key: \"") {
+            assert!(
+                rust.contains(&key),
+                "SETTING_FIELDS key `{key}` is not an AppSettings field"
+            );
+        }
+    }
+
+    #[test]
+    fn every_setting_field_id_exists_in_the_form() {
+        let dom = dom_setting_ids();
+        for id in setting_field_values("id: \"") {
+            assert!(
+                dom.contains(&id),
+                "SETTING_FIELDS id `{id}` has no element in index.html"
+            );
+        }
+    }
+
+    #[test]
+    fn every_rust_field_is_wired_or_documented_as_headless() {
+        let wired: BTreeSet<String> = setting_field_values("key: \"").into_iter().collect();
+        let headless: BTreeSet<String> = NO_UI_FIELDS.iter().map(|s| s.to_string()).collect();
+        for field in rust_fields() {
+            assert!(
+                wired.contains(&field) || headless.contains(&field),
+                "AppSettings field `{field}` has no SETTING_FIELDS control \
+                 (wire it, or add it to NO_UI_FIELDS)"
+            );
+        }
+    }
+}
