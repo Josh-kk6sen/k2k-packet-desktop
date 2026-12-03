@@ -2089,7 +2089,7 @@ dependencies = [
 
 [[package]]
 name = "k2k-packet-desktop"
-version = "0.11.52"
+version = "0.11.53"
 dependencies = [
  "axum",
  "chrono",
