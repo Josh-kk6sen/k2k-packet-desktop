@@ -1,21 +1,22 @@
 // ── K2K Packet Desktop — Link layer (transport adapters) ──────────────
 //
-// Phase 1 scaffolding: ONE `Link` trait that all transports (KISS, AGW, and a
-// test "fake") implement, so the kernel and commands no longer branch on
-// `if protocol == …`.
+// ONE `Link` trait that transports implement, so framing/decoding lives at a
+// single seam instead of being written inline at each call site.
 //
 // Design intent (from DESIGN/rewrite.md §3.2): the transport is a `seam`. The
 // engine drives send_frame/drain; the transports own the socket bytes. Kernel
 // unit tests run against a Fake link, proving behaviour is protocol-agnostic.
 //
-// Where each transport stands:
-//   * KISS  — KissLink is the production adapter. TcpClient.link holds it for
-//             every KISS connection, and outbound frames are framed through it.
-//   * AGW   — AgwLink is a simulation (it captures TX in memory instead of
-//             writing a socket), used by the protocol-agnostic tests to prove
-//             both transports deliver the same frame. Production AGW framing
-//             still lives in crate::agw and commands/agw_ctl.rs. It is compiled
-//             only for tests so it never ships as dead code.
+// Where each transport stands TODAY (the seam is not yet universal):
+//   * KISS   — KissLink is the production adapter. TcpClient.link holds it for
+//              every KISS connection, and outbound frames are framed through it.
+//   * AGW    — AgwLink is a test-only simulation (it captures TX in memory
+//              instead of writing a socket), used to prove both transports
+//              deliver the same frame. Production AGW framing still lives in
+//              crate::agw + commands/agw_ctl.rs, and the command/session layer
+//              still branches on the protocol (e.g. the AGW vs KISS send and
+//              disconnect paths), so the "no protocol branching" goal is NOT
+//              yet met for AGW. AgwLink is compiled only for tests.
 //   * serial — link/serial.rs is the production serial transport.
 
 use std::error::Error;
