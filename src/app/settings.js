@@ -155,6 +155,11 @@ export const SETTING_FIELDS = [
   { id: "set-tnc-init", key: "tncInitKiss",
     pull: (el) => el.checked,
     push: (el, v) => { el.checked = v !== false; } },
+  // OpenTNC transport mode (AGWPE or KISS). The app runs the TNC setup on
+  // connect and reverts on disconnect — no separate "enter … on connect" flag.
+  { id: "set-open-tnc-mode", key: "openTncMode",
+    pull: (el) => el.value || "AGWPE",
+    push: (el, v) => { el.value = v || "AGWPE"; } },
   { id: "set-autoconnect", key: "autoConnect",
     pull: (el) => el.checked,
     push: (el, v) => { el.checked = !!v; } },
@@ -276,7 +281,7 @@ export function fieldsPopulate(prefs) {
   // Host/port come from the live connection only when the live transport is a
   // socket. For a serial TNC the display fields hold the device path and baud,
   // and copying those in here wrote them over the saved TCP endpoint on Save.
-  const serialProto = prefs.protocol === "KISS-SERIAL";
+  const serialProto = prefs.protocol === "KISS-SERIAL" || prefs.protocol === "OPENTNC";
   $("#set-host").value = (!serialProto && hostEl.value) || prefs.host || "";
   $("#set-port").value = (!serialProto && portEl.value) || (prefs.port ?? 8000);
   // MB callsign input is composed from the callsign + ssid halves.
@@ -318,7 +323,7 @@ export function fieldsCollect(base) {
     // Host/port are the TCP transports' endpoint. While a serial TNC is
     // selected those widgets describe nothing, and writing them over the saved
     // TCP endpoint is what lost the user's IP.
-    if ((f.key === "host" || f.key === "port") && $("#set-protocol").value === "KISS-SERIAL") return;
+    if ((f.key === "host" || f.key === "port") && ($("#set-protocol").value === "KISS-SERIAL" || $("#set-protocol").value === "OPENTNC")) return;
     base[f.key] = f.pull($("#" + f.id));
   });
   return base;

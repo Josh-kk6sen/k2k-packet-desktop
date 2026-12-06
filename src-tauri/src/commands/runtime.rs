@@ -97,7 +97,7 @@ pub(crate) fn spawn_kiss_reader(
 /// Spawn the AGW reader task: buffers incoming bytes, parses AGWPE
 /// frames out of the stream, and routes each to the frame handlers.
 pub(crate) fn spawn_agw_reader(
-    reader: tokio::net::tcp::OwnedReadHalf,
+    reader: impl tokio::io::AsyncRead + Unpin + Send + 'static,
     client: Arc<Mutex<session::TcpClient>>,
     app_handle: crate::app::Out,
     conn_id: String,

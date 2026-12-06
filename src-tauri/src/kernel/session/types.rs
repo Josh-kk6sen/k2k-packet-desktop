@@ -383,6 +383,11 @@ pub enum Protocol {
     AGW,
     /// KISS over a local serial port (hardware TNC: Kantronics, Kenwood, etc.)
     SERIAL,
+    /// OpenTNC (AE6EO/NA6D) over a local serial port. The transport is KISS or
+    /// AGWPE depending on the settings `openTncMode`; either way the connection
+    /// is a serial one, so the port-ownership guards treat it like `SERIAL`.
+    #[allow(non_camel_case_types)]
+    OPEN_TNC,
 }
 
 /// Information about a KISS TCP connection, serializable for the frontend.

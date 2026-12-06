@@ -447,6 +447,7 @@ async fn dispatch(ctx: &Ctx, cmd: &str, a: &Value) -> Result<Value, String> {
         linked "connect_to_server" => crate::commands::connect_to_server_impl => (id, label, host, port, callsign, ssid, protocol) => |_| Value::Null;
         // ── serial KISS (local hardware TNC) ──
         linked "connect_serial" => crate::commands::serial_connect_impl => (id, label, device, baud, callsign, ssid, enter_kiss) => |_| Value::Null;
+        linked "connect_opentnc" => crate::commands::opentnc_connect_impl => (id, label, device, baud, callsign, ssid, mode) => |_| Value::Null;
         linked "tnc_console_open" => crate::commands::tnc_console_open_impl => (device, baud) => Value::from;
         linked "ax25_connect" => crate::commands::ax25_connect_impl => (conn_id, tab, remote, remote_ssid, via) => |_| Value::Null;
         linked "agw_ax25_connect" => crate::commands::agw_ax25_connect_impl => (conn_id, tab, remote, remote_ssid, via) => |_| Value::Null;

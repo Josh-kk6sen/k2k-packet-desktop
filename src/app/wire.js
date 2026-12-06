@@ -64,6 +64,9 @@ on("set-mb-privacy", "change", (e) => {
 
 // ── protocol select drives the per-protocol defaults ──
 on("set-protocol", "change", () => applyProtocolDefaults());
+// The OpenTNC mode selector changes which groups apply (AGWPE mode has no KISS
+// parameters), so re-run the same visibility pass.
+on("set-open-tnc-mode", "change", () => applyProtocolDefaults(false));
 
 // ── the Settings form must not navigate on Enter ──
 on("settings-form", "submit", (e) => e.preventDefault());

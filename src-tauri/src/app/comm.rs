@@ -784,6 +784,7 @@ pub async fn connections_json(state: &crate::session::AppState) -> serde_json::V
                     crate::session::Protocol::KISS => "KISS",
                     crate::session::Protocol::AGW => "AGW",
                     crate::session::Protocol::SERIAL => "SERIAL",
+                    crate::session::Protocol::OPEN_TNC => "OPEN_TNC",
                 },
                 "tabs": tabs,
             }));

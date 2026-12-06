@@ -109,6 +109,10 @@ export const k2kSerialSession = {
 
 export async function connectTnc() {
   const serial = isSerial();
+  // The OpenTNC protocol entry: a serial transport whose mode (AGWPE/KISS) the
+  // app applies itself on connect and reverts on disconnect.
+  const openTnc = !state.conn && state.settings.protocol === "OPENTNC";
+  const openMode = state.settings.openTncMode || "AGWPE";
   const hostv = serial ? (state.settings.serialPort || "").trim() : hostEl.value.trim() || "";
   const portv = serial
     ? Number(state.settings.baud) || 9600
@@ -145,9 +149,21 @@ export async function connectTnc() {
       host: hostv,
       port: portv,
       cx: false,
-      proto: serial ? "KISS-SERIAL" : state.settings.protocol,
+      proto: serial ? (openTnc ? "OPENTNC" : "KISS-SERIAL") : state.settings.protocol,
     };
-    if (serial) {
+    if (openTnc) {
+      // Serial OpenTNC: the backend opens the device, sends the setup command
+      // for the chosen mode (AGWPE NOW / KISS NOW), and reverts on disconnect.
+      await invoke("connect_opentnc", {
+        id,
+        label: base,
+        device: hostv,
+        baud: Number(portv) || 9600,
+        callsign: base,
+        ssid,
+        mode: openMode,
+      });
+    } else if (serial) {
       // Hardware TNC on a serial port: the backend opens the device, runs the
       // INTFACE KISS/RESET setup script when the setting is on, then streams
       // KISS over the port exactly like the TCP path does over a socket.
@@ -178,10 +194,16 @@ export async function connectTnc() {
     hostEl.disabled = true;
     portEl.disabled = true;
     composeIn.focus();
-    tabMsg(state.activeTab, "sys", serial
+    tabMsg(state.activeTab, "sys", openTnc
+      ? `OpenTNC connected on ${hostv} (${openMode})`
+      : serial
       ? `TNC connected to ${hostv} at ${portv} baud (KISS)`
       : "TNC connected to " + hostv + ":" + portv);
-    if (serial) {
+    if (openTnc) {
+      tabMsg(state.activeTab, "sys", openMode === "AGWPE"
+        ? "OpenTNC AGWPE mode — the TNC keeps its own PBBS, digipeating and beacons; Disconnect reverts it to command mode"
+        : "OpenTNC KISS mode — modem only: the TNC's own PBBS, digipeating and beacons are off while connected");
+    } else if (serial) {
       tabMsg(state.activeTab, "sys", state.settings.tncInitKiss !== false
         ? "KISS mode ENABLED — the TNC is a modem only: PBBS, KA-Node, digipeating and beacons are off"
         : "KISS mode NOT set — the app assumed the TNC was already in KISS");

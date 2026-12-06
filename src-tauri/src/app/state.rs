@@ -33,6 +33,25 @@ pub(crate) fn forget_kiss_entered(id: &str) {
     }
 }
 
+/// Serial sessions that put an OpenTNC into AGWPE mode on connect. Disconnect
+/// may only send the AGWPE "leave AGW mode" frame (`'Q'`) for a session that
+/// entered it — the same recorded-fact discipline as `kiss_entered`, kept in its
+/// own set because the revert frame is a different animal (an AGWPE frame, not
+/// the KISS `C0 FF C0` escape).
+pub(crate) fn agw_entered() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    SET.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+/// Forget that this connection entered AGWPE mode. Called from the teardown
+/// choke point, so the set cannot outlive the connection it describes.
+pub(crate) fn forget_agw_entered(id: &str) {
+    if let Ok(mut set) = agw_entered().lock() {
+        set.remove(id);
+    }
+}
+
 /// The application core: everything the command layer needs hangs off this one
 /// owned structure. All accesses go through `AppState::core()` (a single lock),
 /// so there is exactly one mutex protecting app state rather than many.
@@ -98,6 +117,7 @@ impl AppCore {
         // disconnect, stale-link reap, host-wide remove), so a link that dies on
         // its own no longer leaves an entry behind forever.
         forget_kiss_entered(&c.info.id);
+        forget_agw_entered(&c.info.id);
         c.info.connected = false;
         if let Some(h) = c.reader_handle.take() {
             h.abort();

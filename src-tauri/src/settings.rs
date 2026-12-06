@@ -20,6 +20,23 @@ pub enum ProtocolPref {
     /// KISS to a hardware TNC on a local serial port (Kantronics, Kenwood…).
     #[serde(rename = "KISS-SERIAL")]
     KissSerial,
+    /// OpenTNC (AE6EO firmware / NA6D hardware) over its USB-C serial port.
+    /// A single entry whose transport mode (AGWPE or KISS) is chosen under it;
+    /// the app performs the TNC setup on connect and reverts it on disconnect.
+    #[serde(rename = "OPENTNC")]
+    OpenTnc,
+}
+
+/// Which transport the OpenTNC protocol uses over its serial port. AGWPE is
+/// the default: it leaves the TNC's own digipeater/APRS/connected-mode stack
+/// running, unlike KISS which turns it into a dumb pipe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum OpenTncMode {
+    #[default]
+    #[serde(rename = "AGWPE")]
+    Agwpe,
+    #[serde(rename = "KISS")]
+    Kiss,
 }
 
 /// Per-theme unproto monitor font color overrides. A `None` field (or a
@@ -64,6 +81,10 @@ pub struct AppSettings {
     pub baud: u32,
     /// Put the TNC into KISS mode on connect (send `INTFACE KISS` + `RESET`).
     pub tnc_init_kiss: bool,
+    /// OpenTNC transport mode (AGWPE or KISS). Only read when `protocol` is
+    /// `OpenTnc`; the app runs the matching TNC setup on connect and reverts
+    /// it on disconnect, so no separate "enter … on connect" flag is needed.
+    pub open_tnc_mode: OpenTncMode,
     pub auto_connect: bool,
     pub beacon_enabled: bool,
     pub beacon: String,
@@ -130,6 +151,7 @@ impl Default for AppSettings {
             serial_port: String::new(),
             baud: 9600,
             tnc_init_kiss: true,
+            open_tnc_mode: OpenTncMode::Agwpe,
             auto_connect: true,
             beacon_enabled: false,
             beacon: String::new(),
@@ -774,7 +796,12 @@ mod tests {
     /// existing settings.json files use "AGWPE"/"KISS" strings.
     #[test]
     fn protocol_pref_serde_roundtrip() {
-        for (label, pref) in [("AGWPE", ProtocolPref::Agwpe), ("KISS", ProtocolPref::Kiss)] {
+        for (label, pref) in [
+            ("AGWPE", ProtocolPref::Agwpe),
+            ("KISS", ProtocolPref::Kiss),
+            ("KISS-SERIAL", ProtocolPref::KissSerial),
+            ("OPENTNC", ProtocolPref::OpenTnc),
+        ] {
             let json = serde_json::to_string(&pref).unwrap();
             assert_eq!(json, format!("\"{}\"", label));
             let back: ProtocolPref = serde_json::from_str(&json).unwrap();

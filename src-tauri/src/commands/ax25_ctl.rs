@@ -742,6 +742,33 @@ pub async fn connect_to_server_impl(
             )
             .await
         }
+        // OpenTNC: device path rides in `host`, baud in `port` (as with SERIAL).
+        // The transport mode is read from settings so the generic entry point
+        // (API callers / auto-connect) needs no extra argument.
+        session::Protocol::OPEN_TNC => {
+            let mode = out_handle(&app_handle)
+                .load_settings()
+                .ok()
+                .flatten()
+                .map(|s| match s.open_tnc_mode {
+                    crate::settings::OpenTncMode::Agwpe => "AGWPE",
+                    crate::settings::OpenTncMode::Kiss => "KISS",
+                })
+                .unwrap_or("AGWPE")
+                .to_string();
+            opentnc_connect_impl(
+                state,
+                app_handle,
+                id,
+                label,
+                host,
+                port as u32,
+                callsign,
+                ssid,
+                mode,
+            )
+            .await
+        }
     }
 }
 

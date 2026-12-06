@@ -11,7 +11,7 @@ if(!window.__TAURI_INTERNALS__ && /[?&]preview\b/.test(location.search)){
   var _ls=window.localStorage,_key="k2k-preview-settings";
   function _previewSettings(){
     try{var v=JSON.parse(_ls.getItem(_key));if(v&&typeof v==="object")return v}catch(e){}
-    return {protocol:"AGWPE",callsign:"",host:"",port:8000,serialPort:"",baud:9600,tncInitKiss:true,autoConnect:false,beaconEnabled:false,beacon:"",beaconInterval:240,beaconDest:"BEACON",beaconVia:"",appFontSize:18,connFontSize:-2,unprotoFontSize:-2,rawKissDisplay:false,debugTxEnabled:false,deduplicatePackets:false,simpleUnproto:false,onlyUnproto:false,hideVia:false,unprotoIgnoredDestinations:"NODES BEACON ID",unprotoTo:"",unprotoVia:"",theme:"dark",unprotoColors:null,messageBoardEnabled:false,messageBoardCallsign:"",messageBoardSsid:1,messageBoardSysops:"",messageBoardPrivacy:false,messageBoardPublicAliases:"ALL"};
+    return {protocol:"AGWPE",callsign:"",host:"",port:8000,serialPort:"",baud:9600,tncInitKiss:true,openTncMode:"AGWPE",autoConnect:false,beaconEnabled:false,beacon:"",beaconInterval:240,beaconDest:"BEACON",beaconVia:"",appFontSize:18,connFontSize:-2,unprotoFontSize:-2,rawKissDisplay:false,debugTxEnabled:false,deduplicatePackets:false,simpleUnproto:false,onlyUnproto:false,hideVia:false,unprotoIgnoredDestinations:"NODES BEACON ID",unprotoTo:"",unprotoVia:"",theme:"dark",unprotoColors:null,messageBoardEnabled:false,messageBoardCallsign:"",messageBoardSsid:1,messageBoardSysops:"",messageBoardPrivacy:false,messageBoardPublicAliases:"ALL"};
   }
   // Event plumbing: lets the UI actually receive events in preview (frames
   // seeded below, and an echo of anything you "send").
@@ -40,7 +40,7 @@ if(!window.__TAURI_INTERNALS__ && /[?&]preview\b/.test(location.search)){
         case "load_settings": return Promise.resolve(_previewSettings());
         case "save_settings": try{_ls.setItem(_key,JSON.stringify(args&&args.settings||{}))}catch(e){} return Promise.resolve(null);
         case "reset_settings": try{_ls.removeItem(_key)}catch(e){} return Promise.resolve(null);
-        case "kiss_connect": case "agw_connect": return Promise.resolve(null);
+        case "kiss_connect": case "agw_connect": case "connect_opentnc": case "connect_serial": return Promise.resolve(null);
         case "ax25_send_ui": case "agw_send_ui":{
           var d=args.destSsid?args.dest+"-"+args.destSsid:args.dest;
           var cs=(_previewSettings().callsign||"N0CALL").toUpperCase();

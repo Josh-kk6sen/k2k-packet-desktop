@@ -157,7 +157,12 @@ pub async fn serial_connect_impl(
     })?;
 
     if enter_kiss {
-        crate::link::serial::enter_kiss(&mut writer, &mut reader).await?;
+        crate::link::serial::enter_kiss(
+            &mut writer,
+            &mut reader,
+            crate::link::serial::TncDialect::Kantronics,
+        )
+        .await?;
         if let Ok(mut set) = kiss_entered().lock() {
             set.insert(id.clone());
         }
@@ -202,6 +207,129 @@ pub async fn serial_connect_impl(
     finish_connect(state, &app_handle, id, client_arc).await
 }
 
+// ── OpenTNC (AE6EO firmware / NA6D hardware) over serial ──
+//
+// A single protocol entry whose transport mode (AGWPE or KISS) is chosen under
+// it. Unlike the Kantronics serial path, the app runs the TNC setup itself on
+// connect — there is no "enter … on connect" control to tick — and reverts the
+// TNC to its command mode on disconnect.
+
+#[allow(clippy::too_many_arguments)]
+/// Connect to an OpenTNC over its USB-C serial port in AGWPE or KISS mode.
+///
+/// `mode` is the settings `openTncMode` value (`"AGWPE"` or `"KISS"`, anything
+/// else treated as KISS). On connect the app sends the matching setup command
+/// (`AGWPE NOW` / `KISS NOW`) and records that it entered the mode, so Disconnect
+/// can send the matching revert (AGWPE `Q` frame / KISS `C0 FF C0`).
+pub async fn opentnc_connect_impl(
+    state: &session::AppState,
+    app_handle: crate::app::Out,
+    id: String,
+    label: String,
+    device: String,
+    baud: u32,
+    callsign: String,
+    ssid: u8,
+    mode: String,
+) -> Result<(), String> {
+    use crate::link::serial::{self, SerialConfig, TncDialect};
+
+    // One reader per tty: refuse if the console holds it.
+    if let Some(open_on) = crate::link::console::status().await {
+        if open_on == device {
+            return Err(format!(
+                "The TNC console is open on {device} — close it before connecting"
+            ));
+        }
+    }
+    remove_connections_to(state, &device, 0).await;
+    state.set_autoconnect_suppressed(false).await;
+
+    let (mut writer, mut reader) = serial::open(&SerialConfig {
+        path: device.clone(),
+        baud,
+    })?;
+
+    let out = out_handle(&app_handle);
+    let timing = session::KissTiming::from_settings_or_default(out.as_ref());
+    let agwpe = mode.eq_ignore_ascii_case("AGWPE");
+    let my_call = if callsign.is_empty() {
+        "N0CALL".to_string()
+    } else {
+        callsign
+    };
+
+    if agwpe {
+        serial::enter_agwpe(&mut writer, &mut reader).await?;
+        if let Ok(mut set) = agw_entered().lock() {
+            set.insert(id.clone());
+        }
+    } else {
+        serial::enter_kiss(&mut writer, &mut reader, TncDialect::OpenTnc).await?;
+        if let Ok(mut set) = kiss_entered().lock() {
+            set.insert(id.clone());
+        }
+    }
+
+    let client = session::TcpClient::new(
+        id.clone(),
+        label,
+        device,
+        0,
+        session::Protocol::OPEN_TNC,
+        session::ClientStream::Serial(writer),
+        my_call.clone(),
+        ssid,
+        &out,
+        timing,
+    );
+    let client_arc = Arc::new(Mutex::new(client));
+
+    // The reader task is transport-agnostic: KISS frames or AGWPE frames.
+    let reader_handle = if agwpe {
+        spawn_agw_reader(
+            reader,
+            client_arc.clone(),
+            app_handle.clone(),
+            id.clone(),
+            my_call.clone(),
+        )
+    } else {
+        spawn_kiss_reader(reader, client_arc.clone(), app_handle.clone(), id.clone())
+    };
+
+    {
+        let mut c = client_arc.lock().await;
+        if agwpe {
+            // Register our callsign (and the message-board callsign) with the
+            // TNC's AGWPE server, then enable monitoring.
+            let register_frame = agw::build_register(&my_call, ssid);
+            let _ = send_agw_frame(&mut c, &register_frame).await;
+            if let crate::bbs_link::BbsGate::Disabled(call, s)
+            | crate::bbs_link::BbsGate::Enabled(call, s) =
+                crate::kernel::output::bbs_gate(&app_handle)
+            {
+                let bbs_register = agw::build_register(&call, s);
+                let _ = send_agw_frame(&mut c, &bbs_register).await;
+            }
+            let mon_frame = agw::build_monitor_toggle();
+            let _ = send_agw_frame(&mut c, &mon_frame).await;
+        } else {
+            // Attach the live KISS TX adapter and apply the saved TNC parameters.
+            let mut link = crate::link::kiss::KissLink::new();
+            let _ = crate::link::Link::connect(&mut link, &c.info.host, c.info.port);
+            c.link = Some(Box::new(link));
+            let _ = kiss::send_kiss_command(&mut c, kiss::CMD_TXDELAY, timing.txdelay).await;
+            let _ = kiss::send_kiss_command(&mut c, kiss::CMD_P, timing.p).await;
+            let _ = kiss::send_kiss_command(&mut c, kiss::CMD_SLOT_TIME, timing.slot_time).await;
+        }
+        c.reader_handle = Some(reader_handle);
+        c.info.connected = true;
+    }
+
+    finish_connect(state, &app_handle, id, client_arc).await
+}
+
 /// Port list as `{ port, description }` — description is empty when the OS or
 /// adapter does not report one.
 pub fn list_serial_ports_impl() -> Result<Vec<serde_json::Value>, String> {
@@ -226,7 +354,11 @@ pub(crate) async fn serial_device_in_use(state: &session::AppState, device: &str
     };
     for arc in clients {
         let c = arc.lock().await;
-        if matches!(c.protocol, session::Protocol::SERIAL) && c.info.host == device {
+        if matches!(
+            c.protocol,
+            session::Protocol::SERIAL | session::Protocol::OPEN_TNC
+        ) && c.info.host == device
+        {
             return true;
         }
     }
@@ -257,33 +389,60 @@ pub async fn kiss_disconnect_impl(
         let client_arc = find_client(state, &id).await;
         if let Some(arc) = client_arc {
             let mut c = arc.lock().await;
-            let serial = matches!(c.protocol, session::Protocol::SERIAL);
+            let open_tnc = matches!(c.protocol, session::Protocol::OPEN_TNC);
+            let serial = matches!(
+                c.protocol,
+                session::Protocol::SERIAL | session::Protocol::OPEN_TNC
+            );
             closed_endpoint = Some((
                 format!("{:?}", c.protocol),
                 c.info.host.clone(),
                 c.info.port,
             ));
-            // Only a session that put the TNC INTO KISS may take it out again;
-            // writing the exit frame into a terminal-mode session just puts
-            // junk on the user's screen.
+            // Only a session that put the TNC INTO a mode may take it out again;
+            // writing exit bytes into a terminal-mode session just puts junk on
+            // the user's screen. KISS (Kantronics serial + OpenTNC KISS) reverts
+            // with `C0 FF C0`; AGWPE-over-serial reverts with an AGWPE `Q` frame.
             let entered_kiss = serial
                 && kiss_entered()
                     .lock()
                     .map(|mut set| set.remove(&id))
                     .unwrap_or(false);
+            let entered_agw = agw_entered()
+                .lock()
+                .map(|mut set| set.remove(&id))
+                .unwrap_or(false);
             if serial && entered_kiss {
                 sent_kiss_exit = true;
                 if let Some(session::ClientStream::Serial(w)) = c.stream.as_mut() {
                     use tokio::io::AsyncWriteExt;
-                    // The padded exit frame leaves KISS; the CR wakes the command
-                    // prompt so the next program sees a live `cmd:`, not silence.
-                    let mut exit = crate::link::serial::KISS_EXIT.to_vec();
+                    // Leave KISS with the dialect's own exit (OpenTNC documents
+                    // the bare `C0 FF C0`; a Kantronics re-syncs on the padded
+                    // form). The trailing CR wakes the command prompt so the next
+                    // program sees a live `cmd:`, not silence.
+                    let dialect = if open_tnc {
+                        crate::link::serial::TncDialect::OpenTnc
+                    } else {
+                        crate::link::serial::TncDialect::Kantronics
+                    };
+                    let mut exit = crate::link::serial::kiss_exit(dialect).to_vec();
                     exit.push(b'\r');
                     if let Err(e) = w.write_all(&exit).await {
                         log::warn!("serial: could not send KISS exit on disconnect: {e}");
                     }
                     // Give the I/O thread time to actually put the bytes on the
                     // wire before the stream is dropped.
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                }
+            } else if entered_agw {
+                if let Some(session::ClientStream::Serial(w)) = c.stream.as_mut() {
+                    use tokio::io::AsyncWriteExt;
+                    // A well-formed AGWPE 'Q' frame returns the TNC to its
+                    // command console (firmware Q_handler), then we drop the port.
+                    let exit = crate::agw::build_exit();
+                    if let Err(e) = w.write_all(&exit).await {
+                        log::warn!("serial: could not send AGWPE exit on disconnect: {e}");
+                    }
                     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                 }
             }

@@ -45,6 +45,9 @@ enum Target {
     Serial {
         device: String,
         baud: u32,
+        /// SERIAL (Kantronics KISS) or OPEN_TNC — both are serial transports and
+        /// are distinguished only by the protocol the connection carries.
+        protocol: Protocol,
     },
 }
 
@@ -52,7 +55,7 @@ impl Target {
     fn describe(&self) -> String {
         match self {
             Target::Tcp { host, port, .. } => format!("{host}:{port}"),
-            Target::Serial { device, baud } => format!("{device} @ {baud}"),
+            Target::Serial { device, baud, .. } => format!("{device} @ {baud}"),
         }
     }
 
@@ -64,9 +67,9 @@ impl Target {
                 port,
                 protocol,
             } => c.protocol == *protocol && c.info.host == *host && c.info.port == *port,
-            Target::Serial { device, .. } => {
-                c.protocol == Protocol::SERIAL && c.info.host == *device
-            }
+            Target::Serial {
+                device, protocol, ..
+            } => c.protocol == *protocol && c.info.host == *device,
         }
     }
 }
@@ -148,7 +151,11 @@ async fn tick(state: &AppState, out: &Out, last_error: &mut Option<String>) -> R
             port,
             protocol,
         } => (host.clone(), *port, *protocol),
-        Target::Serial { device, baud } => (device.clone(), *baud as u16, Protocol::SERIAL),
+        Target::Serial {
+            device,
+            baud,
+            protocol,
+        } => (device.clone(), *baud as u16, *protocol),
     };
 
     crate::commands::connect_to_server_impl(
@@ -210,6 +217,20 @@ fn resolve(s: &AppSettings) -> Option<(Target, String, u8)> {
             Target::Serial {
                 device: device.to_string(),
                 baud: if s.baud == 0 { 9600 } else { s.baud },
+                protocol: Protocol::SERIAL,
+            }
+        }
+        // OpenTNC over serial: same serial shape, its own protocol so the
+        // connect path runs the OpenTNC setup (AGWPE/KISS chosen by openTncMode).
+        ProtocolPref::OpenTnc => {
+            let device = s.serial_port.trim();
+            if device.is_empty() {
+                return None;
+            }
+            Target::Serial {
+                device: device.to_string(),
+                baud: if s.baud == 0 { 9600 } else { s.baud },
+                protocol: Protocol::OPEN_TNC,
             }
         }
         ProtocolPref::Agwpe => {
@@ -279,9 +300,14 @@ mod tests {
         assert_eq!(base, "KK6SEN");
         assert_eq!(ssid, 7);
         match t {
-            Target::Serial { device, baud } => {
+            Target::Serial {
+                device,
+                baud,
+                protocol,
+            } => {
                 assert_eq!(device, "/dev/ttyUSB0");
                 assert_eq!(baud, 9600);
+                assert_eq!(protocol, Protocol::SERIAL);
             }
             _ => panic!("expected serial target"),
         }

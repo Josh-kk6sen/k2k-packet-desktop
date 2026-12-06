@@ -133,11 +133,13 @@
               <div class="cs-opt" data-value="AGWPE">TCP AGWPE (Direwolf)</div>
               <div class="cs-opt" data-value="KISS">TCP KISS (Direwolf)</div>
               <div class="cs-opt" data-value="KISS-SERIAL">Serial KISS (Kantronics)</div>
+              <div class="cs-opt" data-value="OPENTNC">Serial OpenTNC (AE6EO/NA6D)</div>
             </div>
             <select id="set-protocol" style="display:none">
               <option value="AGWPE">TCP AGWPE (Direwolf)</option>
               <option value="KISS">TCP KISS (Direwolf)</option>
               <option value="KISS-SERIAL">Serial KISS (Kantronics)</option>
+              <option value="OPENTNC">Serial OpenTNC (AE6EO/NA6D)</option>
             </select>
           </div>
         </div>
@@ -148,7 +150,7 @@
         <div class="sr" id="row-host"><label>Host <span style="color:var(--muted);font-size:calc(var(--app-font-size) - 3px)">IP or hostname of the TNC/Direwolf</span></label><input id="set-host" placeholder="127.0.0.1" /></div>
         <div class="sr" id="row-port"><label>Port <span style="color:var(--muted);font-size:calc(var(--app-font-size) - 3px)" id="tcp-port-hint">KISS TCP port</span></label><input id="set-port" type="number" value="8000" /></div>
       </div>
-      <div class="sg" id="serial-settings-group" style="display:none"><h3>Serial TNC</h3>
+      <div class="sg" id="serial-settings-group" style="display:none"><h3 id="serial-settings-title">Serial TNC</h3>
         <div class="sr"><label>Serial Port <span style="color:var(--muted);font-size:calc(var(--app-font-size) - 3px)">Device the TNC is plugged into — Scan re-reads the list</span></label>
           <div class="sp-col">
             <div class="sp-line">
@@ -170,8 +172,14 @@
             <option value="115200">115200</option>
           </select>
         </div>
-        <div class="sr"><label>Put TNC in KISS mode on connect <span style="color:var(--muted);font-size:calc(var(--app-font-size) - 3px)">Sends INTFACE KISS + RESET first</span></label><input id="set-tnc-init" type="checkbox" checked /></div>
-        <p class="hint" style="color:var(--muted);font-size:calc(var(--app-font-size) - 4px);margin:8px 0 0 0;line-height:1.4">A TNC in KISS mode is a dumb modem: its own PBBS, KA-Node, digipeating and monitor are inactive while connected. Disconnect puts it back at the command prompt, which brings them back.</p>
+        <div class="sr" id="open-tnc-mode-row" style="display:none"><label>OpenTNC Mode <span style="color:var(--muted);font-size:calc(var(--app-font-size) - 3px)">Transport the OpenTNC uses over USB</span></label>
+          <select id="set-open-tnc-mode">
+            <option value="AGWPE">AGWPE (keeps the TNC's own stack)</option>
+            <option value="KISS">KISS (modem only)</option>
+          </select>
+        </div>
+        <div id="tnc-init-row"><div class="sr"><label>Put TNC in KISS mode on connect <span style="color:var(--muted);font-size:calc(var(--app-font-size) - 3px)">Sends INTFACE KISS + RESET first</span></label><input id="set-tnc-init" type="checkbox" checked /></div>
+        <p class="hint" style="color:var(--muted);font-size:calc(var(--app-font-size) - 4px);margin:8px 0 0 0;line-height:1.4">A TNC in KISS mode is a dumb modem: its own PBBS, KA-Node, digipeating and monitor are inactive while connected. Disconnect puts it back at the command prompt, which brings them back.</p></div>
       </div>
       <div class="sg" id="kiss-settings-group" style="display:none"><h3>KISS TNC Parameters</h3>
         <div class="sr"><label>TX Delay (×10ms) <span style="color:var(--muted);font-size:calc(var(--app-font-size) - 3px)">PTT key-up delay before transmitting</span></label><input id="set-kiss-txdelay" type="number" min="0" max="255" value="30" /></div>

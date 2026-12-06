@@ -116,12 +116,26 @@ export function applyProtocolDefaults(resetPortDefaults) {
   var tcpTitle = document.getElementById("tcp-settings-title");
   var portHint = document.getElementById("tcp-port-hint");
   if (!sel) return;
-  var serial = sel.value === "KISS-SERIAL";
+  var serial = sel.value === "KISS-SERIAL" || sel.value === "OPENTNC";
+  var openTnc = sel.value === "OPENTNC";
+  var openModeSel = document.getElementById("set-open-tnc-mode");
+  var openAgw = openTnc && (!openModeSel || openModeSel.value === "AGWPE");
   // One shape for every protocol: Connection holds only Protocol + Auto-Connect,
   // then a transport group underneath. Only the transport group swaps.
-  if (kg) kg.style.display = sel.value === "AGWPE" ? "none" : "";
+  // KISS parameters apply to everything except AGWPE — including OpenTNC, but
+  // only in its KISS mode (AGWPE mode has no KISS parameters).
+  if (kg) kg.style.display = (sel.value === "AGWPE" || openAgw) ? "none" : "";
   if (sg) sg.style.display = serial ? "" : "none";
   if (tcp) tcp.style.display = serial ? "none" : "";
+  // The OpenTNC mode selector lives under the serial group and only for
+  // OpenTNC. The Kantronics "put TNC in KISS on connect" checkbox is not used by
+  // OpenTNC: the app runs the setup itself and reverts it on disconnect.
+  var omRow = document.getElementById("open-tnc-mode-row");
+  if (omRow) omRow.style.display = openTnc ? "" : "none";
+  var tiRow = document.getElementById("tnc-init-row");
+  if (tiRow) tiRow.style.display = openTnc ? "none" : "";
+  var sgTitle = document.getElementById("serial-settings-title");
+  if (sgTitle) sgTitle.textContent = openTnc ? "OpenTNC (Serial)" : "Serial TNC";
   if (tcpTitle && !serial) {
     tcpTitle.textContent = sel.value === "AGWPE" ? "TCP AGWPE (Direwolf)" : "TCP KISS (Direwolf)";
   }

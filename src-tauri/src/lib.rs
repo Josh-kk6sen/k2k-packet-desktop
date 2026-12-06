@@ -145,6 +145,7 @@ pub fn run() {
             commands::kiss_connect,
             commands::disconnect_link,
             commands::connect_serial,
+            commands::connect_opentnc,
             commands::list_serial_ports,
             commands::tnc_console_open,
             commands::tnc_console_send,

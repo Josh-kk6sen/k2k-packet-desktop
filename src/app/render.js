@@ -129,6 +129,7 @@ export const PROTOCOL_LABELS = {
   AGWPE: "TCP AGWPE",
   KISS: "TCP KISS",
   "KISS-SERIAL": "Serial KISS",
+  OPENTNC: "OpenTNC",
 };
 export function renderEndpointBadge() {
   const badge = document.getElementById("endpoint-badge");
@@ -139,7 +140,7 @@ export function renderEndpointBadge() {
   }
   badge.classList.remove("hidden");
   const proto = state.conn && state.conn.proto ? state.conn.proto : state.settings.protocol;
-  const serial = proto === "KISS-SERIAL";
+  const serial = proto === "KISS-SERIAL" || proto === "OPENTNC";
   const device = state.conn && state.conn.host ? state.conn.host : (state.settings.serialPort || "").trim();
   const host = state.conn && state.conn.host ? state.conn.host : (state.settings.host || "").trim();
   const port = state.conn && state.conn.port ? state.conn.port : Number(state.settings.port) || 0;

@@ -26,6 +26,29 @@ use tokio::sync::mpsc;
 /// the console, the connect handshake, and disconnect.
 pub(crate) const KISS_EXIT: &[u8] = b"\xc0\xc0\xff\xc0\xc0";
 
+/// Which command dialect a serial TNC speaks. The setup handshake differs
+/// between the two families and a wrong one either fails the connect (a healthy
+/// OpenTNC rejects `INTFACE KISS`) or, worse, resets a terminal-mode TNC and
+/// starts a frame reader against ASCII.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TncDialect {
+    /// Kantronics/Kenwood TNC-2 class: `INTFACE KISS` + `RESET`, ack required.
+    Kantronics,
+    /// OpenTNC (AE6EO firmware / NA6D): `KISS NOW` (or `KISS ON` + `RESTART`),
+    /// no `INTFACE`, no `RESET`. The TNC answers nothing on mode switch, so
+    /// silence is success.
+    OpenTnc,
+}
+
+/// The byte sequence that leaves KISS for the given dialect. OpenTNC documents
+/// the bare `C0 FF C0`; a Kantronics replies best to the padded form.
+pub fn kiss_exit(dialect: TncDialect) -> &'static [u8] {
+    match dialect {
+        TncDialect::Kantronics => KISS_EXIT,
+        TncDialect::OpenTnc => b"\xc0\xff\xc0",
+    }
+}
+
 /// How long the I/O thread blocks in `read()` before it checks its outbound
 /// queue. 10 ms keeps TX latency invisible at 9600 baud without spinning.
 const POLL_TIMEOUT_MS: u64 = 10;
@@ -152,10 +175,11 @@ pub fn open(cfg: &SerialConfig) -> Result<(SerialWriter, SerialReader), String> 
 pub async fn enter_kiss(
     writer: &mut SerialWriter,
     reader: &mut SerialReader,
+    dialect: TncDialect,
 ) -> Result<(), String> {
     // 1) Leave KISS if we are in it. Harmless noise if we are not.
     writer
-        .try_send_blocking(KISS_EXIT)
+        .try_send_blocking(kiss_exit(dialect))
         .map_err(|e| format!("Could not send KISS exit: {e}"))?;
     tokio::time::sleep(Duration::from_millis(200)).await;
 
@@ -186,41 +210,107 @@ pub async fn enter_kiss(
         ));
     }
 
-    // 3) Switch the interface. The TNC answers "INTFACE was <old>"; anything
-    // else means it did not take, and continuing would leave us talking KISS
-    // to a terminal-mode TNC.
-    writer
-        .try_send_blocking(b"INTFACE KISS\r")
-        .map_err(|e| format!("Could not send INTFACE KISS: {e}"))?;
-    let mut reply = Vec::new();
-    for _ in 0..8 {
-        let chunk = read_for(reader, Duration::from_millis(300)).await;
-        if chunk.is_empty() && !reply.is_empty() {
-            break;
-        }
-        reply.extend_from_slice(&chunk);
-        if contains(&reply, b"INTFACE was") {
-            break;
-        }
-    }
-    if !contains(&reply, b"INTFACE was") {
-        return Err(format!(
-            "TNC did not accept INTFACE KISS — it is not in KISS mode, so connecting \
-             would transmit raw bytes into a terminal. Reply: {}",
-            clip(&reply)
-        ));
-    }
+    match dialect {
+        // Kantronics/TNC-2: switch the interface and require the acknowledgement.
+        // The TNC answers "INTFACE was <old>"; anything else means it did not
+        // take, and continuing would leave us talking KISS to a terminal-mode TNC.
+        TncDialect::Kantronics => {
+            writer
+                .try_send_blocking(b"INTFACE KISS\r")
+                .map_err(|e| format!("Could not send INTFACE KISS: {e}"))?;
+            let mut reply = Vec::new();
+            for _ in 0..8 {
+                let chunk = read_for(reader, Duration::from_millis(300)).await;
+                if chunk.is_empty() && !reply.is_empty() {
+                    break;
+                }
+                reply.extend_from_slice(&chunk);
+                if contains(&reply, b"INTFACE was") {
+                    break;
+                }
+            }
+            if !contains(&reply, b"INTFACE was") {
+                return Err(format!(
+                    "TNC did not accept INTFACE KISS — it is not in KISS mode, so connecting \
+                     would transmit raw bytes into a terminal. Reply: {}",
+                    clip(&reply)
+                ));
+            }
 
-    // 4) RESET applies the mode. Silence after this is the success case.
-    writer
-        .try_send_blocking(b"RESET\r")
-        .map_err(|e| format!("Could not send RESET: {e}"))?;
-    tokio::time::sleep(Duration::from_millis(400)).await;
+            // RESET applies the mode. Silence after this is the success case.
+            writer
+                .try_send_blocking(b"RESET\r")
+                .map_err(|e| format!("Could not send RESET: {e}"))?;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            log::info!("serial: TNC acknowledged INTFACE KISS; KISS mode active");
+        }
+        // OpenTNC: `KISS NOW` switches immediately, and the TNC sends no
+        // acknowledgement — silence is the success case, not a failure. There
+        // is no `RESET` on this firmware; sending one would do nothing (or be
+        // read as frame bytes), so it is skipped entirely.
+        TncDialect::OpenTnc => {
+            writer
+                .try_send_blocking(b"KISS NOW\r")
+                .map_err(|e| format!("Could not send KISS NOW: {e}"))?;
+            // Give the firmware a moment to switch before the frame reader
+            // starts consuming the stream.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            log::info!("serial: sent KISS NOW; OpenTNC KISS mode active");
+        }
+    }
 
     // 5) Discard whatever the terminal-mode session left in the pipe (banner,
     // echoed commands) so the KISS frame reader starts on a clean stream.
     let _ = read_for(reader, Duration::from_millis(300)).await;
-    log::info!("serial: TNC acknowledged INTFACE KISS; KISS mode active");
+    Ok(())
+}
+
+/// Put an OpenTNC into AGWPE-over-serial mode before the AGWPE frame stream
+/// starts.
+///
+/// OpenTNC's `AGWPE NOW` switches immediately (firmware prints "Entering AGW
+/// mode.  Send Q packets to exit", then waits a second before the mode is live).
+/// Unlike the Kantronics KISS handshake there is no `INTFACE`/`RESET` and no
+/// acknowledgement of the mode switch — so this cannot confirm success, and must
+/// not demand one. If the TNC is already in AGWPE mode (a prior session that did
+/// not revert) the command console is silent: we then send nothing and let the
+/// frame reader talk to the TNC as-is, rather than injecting ASCII into an AGWPE
+/// stream.
+pub async fn enter_agwpe(
+    writer: &mut SerialWriter,
+    reader: &mut SerialReader,
+) -> Result<(), String> {
+    // Look for a command prompt. It is only present when the TNC is NOT already
+    // in AGWPE mode.
+    let mut saw_prompt = false;
+    let mut seen = Vec::new();
+    for _ in 0..8 {
+        writer
+            .try_send_blocking(b"\r")
+            .map_err(|e| format!("Could not send CR: {e}"))?;
+        let chunk = read_for(reader, Duration::from_millis(350)).await;
+        if chunk.is_empty() && !seen.is_empty() {
+            break;
+        }
+        seen.extend_from_slice(&chunk);
+        if contains(&seen, b"cmd:") {
+            saw_prompt = true;
+            break;
+        }
+    }
+
+    if saw_prompt {
+        writer
+            .try_send_blocking(b"AGWPE NOW\r")
+            .map_err(|e| format!("Could not send AGWPE NOW: {e}"))?;
+        // The firmware sleeps ~1 s after printing "Entering AGW mode…" before
+        // the mode is active; wait past that, then discard the banner text.
+        tokio::time::sleep(Duration::from_millis(1300)).await;
+        let _ = read_for(reader, Duration::from_millis(300)).await;
+        log::info!("serial: sent AGWPE NOW; OpenTNC AGWPE mode active");
+    } else {
+        log::info!("serial: no command prompt — assuming OpenTNC is already in AGWPE mode");
+    }
     Ok(())
 }
 
@@ -541,5 +631,90 @@ mod tests {
             !is_placeholder_tty("COM5", ""),
             "non-Linux names are untouched"
         );
+    }
+
+    /// A minimal TNC simulator: answers a CR with a prompt, and `INTFACE KISS`
+    /// with the Kantronics acknowledgement. Returns the outbound bytes the
+    /// handshake emitted, once the writer is dropped.
+    fn dialect_harness() -> (SerialWriter, SerialReader, tokio::task::JoinHandle<Vec<u8>>) {
+        let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(OUT_QUEUE);
+        let (in_tx, in_rx) = mpsc::channel::<Vec<u8>>(OUT_QUEUE);
+        let writer = SerialWriter { tx: out_tx };
+        let reader = SerialReader {
+            rx: in_rx,
+            buf: Vec::new(),
+            pos: 0,
+        };
+        let sim = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            while let Some(chunk) = out_rx.recv().await {
+                seen.extend_from_slice(&chunk);
+                if contains(&chunk, b"INTFACE KISS") {
+                    let _ = in_tx.send(b"\r\nINTFACE was TERMINAL\r\n".to_vec()).await;
+                } else if contains(&chunk, b"\r") {
+                    let _ = in_tx.send(b"\r\ncmd: ".to_vec()).await;
+                }
+            }
+            seen
+        });
+        (writer, reader, sim)
+    }
+
+    /// OpenTNC must be driven with `KISS NOW` — never `INTFACE` or `RESET`, which
+    /// the firmware does not implement (a healthy unit rejects the whole
+    /// handshake with "TNC did not accept INTFACE KISS").
+    #[tokio::test]
+    async fn opentnc_dialect_sends_kiss_now_and_never_intface() {
+        let (mut w, mut r, sim) = dialect_harness();
+        enter_kiss(&mut w, &mut r, TncDialect::OpenTnc)
+            .await
+            .expect("OpenTNC handshake must succeed on silence after KISS NOW");
+        drop(w);
+        let sent = sim.await.unwrap();
+        assert!(
+            contains(&sent, b"KISS NOW"),
+            "expected KISS NOW, got {:?}",
+            clip(&sent)
+        );
+        assert!(
+            !contains(&sent, b"INTFACE"),
+            "OpenTNC must not send INTFACE: {:?}",
+            clip(&sent)
+        );
+        assert!(
+            !contains(&sent, b"RESET"),
+            "OpenTNC must not send RESET: {:?}",
+            clip(&sent)
+        );
+    }
+
+    /// The Kantronics path is unchanged: `INTFACE KISS` whose ack is required,
+    /// then `RESET`.
+    #[tokio::test]
+    async fn kantronics_dialect_still_requires_intface_ack() {
+        let (mut w, mut r, sim) = dialect_harness();
+        enter_kiss(&mut w, &mut r, TncDialect::Kantronics)
+            .await
+            .expect("Kantronics handshake succeeds when the ack arrives");
+        drop(w);
+        let sent = sim.await.unwrap();
+        assert!(
+            contains(&sent, b"INTFACE KISS"),
+            "expected INTFACE KISS: {:?}",
+            clip(&sent)
+        );
+        assert!(
+            contains(&sent, b"RESET"),
+            "expected RESET after the ack: {:?}",
+            clip(&sent)
+        );
+    }
+
+    /// The exit sequence differs by dialect: OpenTNC documents the bare
+    /// `C0 FF C0`; a Kantronics re-syncs best on the padded form.
+    #[test]
+    fn kiss_exit_differs_by_dialect() {
+        assert_eq!(kiss_exit(TncDialect::OpenTnc), b"\xc0\xff\xc0");
+        assert_eq!(kiss_exit(TncDialect::Kantronics), KISS_EXIT);
     }
 }

@@ -53,6 +53,9 @@ pub const CMD_UNPROTO: u8 = b'M';
 pub const CMD_UNPROTO_VIA: u8 = b'V';
 /// Toggle monitoring of channel activity on/off.
 pub const CMD_MONITOR_TOGGLE: u8 = b'm';
+/// Leave AGWPE-over-serial mode (return to the command console). A full frame
+/// whose DataKind is `'Q'`, handled by OpenTNC's `Q_handler`.
+pub const CMD_EXIT: u8 = b'Q';
 
 // DataKind values — AGWPE → Application (responses / events)
 
@@ -260,6 +263,16 @@ pub fn build_register(callsign: &str, ssid: u8) -> Vec<u8> {
         "",
         0,
     )
+}
+
+/// Build the AGWPE-over-serial "leave AGW mode" frame (`'Q'`, header only).
+///
+/// OpenTNC's `Q_handler` clears `agw_mode` on receiving a frame whose DataKind
+/// is `'Q'`, returning the TNC to its command console. This is the wire-level
+/// equivalent of the documented "hold shift-Q" — it is a full AGWPE frame, not
+/// raw ASCII, so it can only be sent once the client speaks AGWPE.
+pub fn build_exit() -> Vec<u8> {
+    build_header(0, CMD_EXIT, 0x00, "", "", 0)
 }
 
 /// Build a Connect (`'C'`) frame to initiate an AX.25 connection.

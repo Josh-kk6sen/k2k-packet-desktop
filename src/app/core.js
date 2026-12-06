@@ -89,6 +89,7 @@ export const DEFAULT_SETTINGS = {
   rawKissDisplay: false, debugTxEnabled: true, deduplicatePackets: false,
   simpleUnproto: false, onlyUnproto: false, hideVia: false,
   unprotoIgnoredDestinations: "NODES BEACON ID", unprotoTo: "", unprotoVia: "",
+  protocol: "AGWPE", openTncMode: "AGWPE",
 };
 
 // phash — simple string hash used for unproto dedup.
@@ -110,10 +111,14 @@ export function setConnStatus(state, text) {
 
 // Current protocol helper: does the connection use AGWPE?
 export const isAgw = () => state.settings.protocol === "AGWPE";
-// KISS to a hardware TNC on a local serial port (Kantronics, Kenwood, …).
-// The LIVE connection decides while one exists: the protocol dropdown can be
-// changed mid-session, and then the console button / confirm wording described
-// a transport the app was not actually using.
+// KISS or OpenTNC to a hardware TNC on a local serial port. The LIVE connection
+// decides while one exists: the protocol dropdown can be changed mid-session,
+// and then the console button / confirm wording described a transport the app
+// was not actually using.
+const SERIAL_PROTOS = ["KISS-SERIAL", "OPENTNC"];
 export const isSerial = () =>
-  state.conn && state.conn.proto ? state.conn.proto === "KISS-SERIAL" : state.settings.protocol === "KISS-SERIAL";
+  SERIAL_PROTOS.indexOf(state.conn && state.conn.proto ? state.conn.proto : state.settings.protocol) !== -1;
+// The OpenTNC protocol entry (serial; transport mode chosen under it).
+export const isOpenTnc = () =>
+  (state.conn && state.conn.proto ? state.conn.proto : state.settings.protocol) === "OPENTNC";
 export const connCmd = (kiss, agw) => (isAgw() ? agw : kiss);

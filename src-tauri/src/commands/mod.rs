@@ -15,7 +15,7 @@ pub(crate) use crate::app::comm::{
     format_radio_header, parse_verbose_frame_type, parse_verbose_pid, parse_verbose_via,
     session_send_state, split_after_verbose_header, store_pending_iframe, strip_agw_line_prefix,
 };
-pub(crate) use crate::app::state::kiss_entered;
+pub(crate) use crate::app::state::{agw_entered, kiss_entered};
 pub(crate) use crate::ax25;
 pub(crate) use crate::kernel::output::KernelOutput;
 pub(crate) use crate::kiss;
@@ -267,6 +267,37 @@ pub async fn connect_serial(
         callsign,
         ssid,
         enter_kiss,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Connect to an OpenTNC over its USB-C serial port (Tauri command).
+///
+/// `mode` is the settings `openTncMode` value (`"AGWPE"` or `"KISS"`). The app
+/// runs the TNC setup on connect and reverts it on disconnect.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn connect_opentnc(
+    id: String,
+    label: String,
+    device: String,
+    baud: u32,
+    callsign: String,
+    ssid: u8,
+    mode: String,
+    state: tauri::State<'_, session::AppState>,
+    app_handle: tauri::AppHandle,
+) -> Result<(), String> {
+    opentnc_connect_impl(
+        &state,
+        crate::app::Out::tauri(app_handle),
+        id,
+        label,
+        device,
+        baud,
+        callsign,
+        ssid,
+        mode,
     )
     .await
 }
@@ -709,6 +740,7 @@ pub const COMMAND_SURFACE: &[&str] = &[
     "commands::kiss_connect",
     "commands::disconnect_link",
     "commands::connect_serial",
+    "commands::connect_opentnc",
     "commands::list_serial_ports",
     "commands::tnc_console_open",
     "commands::tnc_console_send",
