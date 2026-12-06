@@ -86,11 +86,18 @@ impl AppCore {
             autoconnect_suppressed: false,
         }
     }
-    /// True when the named connection is an AGWPE (Direwolf) link.
+    /// True when the named connection is an AGWPE link — either a native AGWPE
+    /// (Direwolf) link, or an OpenTNC session that entered AGWPE mode (recorded
+    /// in `agw_entered`, since its protocol is OPEN_TNC, not AGW). The unified
+    /// send paths use this to pick the AGW code over the KISS code.
     pub async fn connection_is_agw(&self, conn_id: &str) -> bool {
+        let agw_serial = agw_entered()
+            .lock()
+            .map(|s| s.contains(conn_id))
+            .unwrap_or(false);
         self.connections.iter().any(|arc| {
             if let Ok(c) = arc.try_lock() {
-                c.info.id == conn_id && c.protocol == crate::session::Protocol::AGW
+                c.info.id == conn_id && (c.protocol == crate::session::Protocol::AGW || agw_serial)
             } else {
                 false
             }

@@ -109,8 +109,18 @@ export function setConnStatus(state, text) {
   connStatus.innerHTML = `<span class="dot ${cls}"></span> ${text}`;
 }
 
-// Current protocol helper: does the connection use AGWPE?
-export const isAgw = () => state.settings.protocol === "AGWPE";
+// Current protocol helper: does the connection speak AGWPE?
+// OpenTNC in AGWPE mode speaks AGWPE too, so it must take the AGW send paths
+// (`agw_send_ui`/`agw_send_data`), not the KISS ones — otherwise a send injects
+// KISS bytes into the AGWPE stream.
+export const isAgw = () => {
+  const proto = state.conn && state.conn.proto ? state.conn.proto : state.settings.protocol;
+  if (proto === "OPENTNC") {
+    const mode = (state.conn && state.conn.openMode) || state.settings.openTncMode || "AGWPE";
+    return mode === "AGWPE";
+  }
+  return proto === "AGWPE";
+};
 // KISS or OpenTNC to a hardware TNC on a local serial port. The LIVE connection
 // decides while one exists: the protocol dropdown can be changed mid-session,
 // and then the console button / confirm wording described a transport the app

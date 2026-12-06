@@ -150,6 +150,7 @@ export async function connectTnc() {
       port: portv,
       cx: false,
       proto: serial ? (openTnc ? "OPENTNC" : "KISS-SERIAL") : state.settings.protocol,
+      openMode: openTnc ? openMode : undefined,
     };
     if (openTnc) {
       // Serial OpenTNC: the backend opens the device, sends the setup command
