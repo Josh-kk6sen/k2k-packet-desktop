@@ -825,6 +825,25 @@ pub(crate) fn on_agw_error(frame: &agw::AgwFrame, app_handle: &crate::app::Out) 
     );
 }
 
+/// RSP_MONITOR_RAW — OpenTNC's raw monitor frame.
+///
+/// Carries one whole AX.25 frame preceded by a one-byte port number, sent for
+/// everything the radio port sees: frames heard on the air *and* our own
+/// transmissions (the firmware monitors outgoing packets too, so our sent
+/// frames appear here without any app-side echo). Direwolf has no equivalent —
+/// it uses the verbose text monitor kinds instead.
+///
+/// Rendered through the same path the KISS reader uses, but monitor-only: an
+/// inbound frame addressed to us already arrives as `RSP_DATA`, so routing the
+/// monitor copy as well would process it twice.
+fn on_agw_raw_monitor(frame: &agw::AgwFrame, app_handle: &crate::app::Out) {
+    // Drop the leading port byte; the rest is a raw AX.25 frame.
+    if frame.data.len() < 2 {
+        return;
+    }
+    crate::session::process_monitored_frame(&frame.data[1..], &super::out_handle(app_handle));
+}
+
 /// Route an incoming AGWPE frame to the handler for its kind.
 pub(crate) async fn route_agw_frame(
     frame: &agw::AgwFrame,
@@ -842,6 +861,7 @@ pub(crate) async fn route_agw_frame(
             on_agw_monitor(frame, app_handle).await
         }
         agw::RSP_OWN_TX => on_agw_own_tx(frame, app_handle).await,
+        agw::RSP_MONITOR_RAW => on_agw_raw_monitor(frame, app_handle),
         agw::RSP_ERROR => on_agw_error(frame, app_handle),
         // A kind this build doesn't handle (new AGWPE response, version
         // mismatch) — log it so missing frames are diagnosable instead

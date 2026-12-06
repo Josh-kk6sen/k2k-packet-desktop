@@ -108,6 +108,80 @@ pub async fn process_incoming_frame(
     }
 }
 
+/// Emit a raw AX.25 frame that was only *seen on the monitor*.
+///
+/// This is the OpenTNC AGWPE `'K'` (raw monitor) path. It parses and renders
+/// exactly like the KISS path, but deliberately does **not** run the
+/// connected-mode state machine: the AGWPE stack already delivers any frame
+/// addressed to us through its own `RSP_DATA`/`RSP_CONNECTED` responses, so
+/// routing the monitor copy too would process the same frame twice.
+pub fn process_monitored_frame(
+    payload: &[u8],
+    app_handle: &std::sync::Arc<dyn crate::kernel::output::KernelOutput>,
+) {
+    let raw_kiss_hex = ax25::fmt_raw_kiss(payload);
+
+    match ax25::parse_ax25_frame(payload) {
+        Some(f) => {
+            let frame_type = ax25::classify_frame_type(f.control);
+            let src_label = ax25::fmt_call(&f.src, f.src_ssid);
+            let dest_label = ax25::fmt_call(&f.dest, f.dest_ssid);
+            let digi_labels: Vec<String> = ax25::fmt_digi_labels(&f.digis);
+            let radio_header = ax25::build_radio_header(
+                &src_label,
+                &dest_label,
+                &f.digis,
+                &frame_type,
+                f.control,
+                f.pid,
+                f.info.len(),
+            );
+            let info_text = ax25::info_to_string(&f.info);
+            let is_data_frame = frame_type.starts_with("UI")
+                || (frame_type.starts_with('I') && !frame_type.starts_with("ID"));
+            let formatted = if is_data_frame && !info_text.is_empty() {
+                format!("{}>{}: {}", src_label, dest_label, info_text)
+            } else {
+                format!("{}>{}: [{}]", src_label, dest_label, frame_type)
+            };
+            let display_info = if is_data_frame {
+                info_text
+            } else {
+                String::new()
+            };
+
+            emit_unproto_frame(
+                app_handle.as_ref(),
+                &src_label,
+                &dest_label,
+                &display_info,
+                &formatted,
+                &frame_type,
+                &digi_labels,
+                &radio_header,
+                &raw_kiss_hex,
+                false,
+            );
+        }
+        None => {
+            // Can't parse as AX.25 — show it as raw hex, same as the KISS path.
+            let formatted = format!("[RAW] {}", raw_kiss_hex);
+            emit_unproto_frame(
+                app_handle.as_ref(),
+                "?",
+                "?",
+                &raw_kiss_hex,
+                &formatted,
+                "RAW",
+                &[],
+                "",
+                &raw_kiss_hex,
+                false,
+            );
+        }
+    }
+}
+
 /// Emit a NET/ROM frame to the unproto monitor panel.
 async fn emit_netrom_frame(
     app_handle: &std::sync::Arc<dyn crate::kernel::output::KernelOutput>,

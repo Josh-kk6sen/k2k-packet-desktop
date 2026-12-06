@@ -312,7 +312,13 @@ pub async fn opentnc_connect_impl(
                 let bbs_register = agw::build_register(&call, s);
                 let _ = send_agw_frame(&mut c, &bbs_register).await;
             }
-            let mon_frame = agw::build_monitor_toggle();
+            // OpenTNC only acts on the RAW monitor toggle (`'k'`). Its `'m'`
+            // handler sets `client->monitor`, which the firmware never reads, so
+            // `'m'` alone leaves the unproto panel empty. `'k'` makes the TNC
+            // send RSP_MONITOR_RAW (`'K'`) frames for everything the radio port
+            // sees — heard traffic and our own transmissions. (Direwolf, the
+            // TCP AGWPE path, needs `'m'` and is untouched.)
+            let mon_frame = agw::build_raw_monitor_toggle();
             let _ = send_agw_frame(&mut c, &mon_frame).await;
         } else {
             // Attach the live KISS TX adapter and apply the saved TNC parameters.

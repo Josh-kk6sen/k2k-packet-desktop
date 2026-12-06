@@ -949,3 +949,64 @@ fn free_chat_tab_skips_live_and_bound_tabs() {
         None
     );
 }
+
+/// An OpenTNC AGWPE raw-monitor (`'K'`) frame is a one-byte port number followed
+/// by a whole AX.25 frame. It must reach the unproto panel through the same
+/// render path the KISS reader uses — otherwise the OpenTNC's monitor shows
+/// nothing at all, which is what made a working link look dead.
+#[test]
+fn monitored_raw_frame_reaches_unproto_panel() {
+    use crate::kernel::output::KernelOutput;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Rec(Mutex<Vec<(String, serde_json::Value)>>);
+    impl KernelOutput for Rec {
+        fn emit(&self, event: &str, payload: serde_json::Value) {
+            self.0.lock().unwrap().push((event.to_string(), payload));
+        }
+        fn load_settings(&self) -> Result<Option<crate::settings::AppSettings>, String> {
+            Ok(Some(crate::settings::AppSettings::default()))
+        }
+        fn data_dir(&self) -> std::path::PathBuf {
+            std::env::temp_dir()
+        }
+        fn log_line(&self, _msg: &str) {}
+        fn log_packet(&self, _data: &[u8], _kind: &str) {}
+        fn refresh_bbs_setup(&self) {}
+    }
+
+    let rec = Arc::new(Rec::default());
+    let out: Arc<dyn KernelOutput> = rec.clone();
+
+    // A UI frame KK6SEN > JOSH with text, as the radio would hear it.
+    let ax = ax25::build_ax25_frame(
+        "JOSH",
+        0,
+        "KK6SEN",
+        0,
+        ax25::UI_P,
+        0xF0,
+        b"hello board",
+        &[],
+        true,
+    );
+    // The 'K' monitor frame prefixes a port byte, which the handler strips.
+    let mut raw = vec![0u8];
+    raw.extend_from_slice(&ax);
+
+    crate::session::process_monitored_frame(&raw[1..], &out);
+
+    let events = rec.0.lock().unwrap();
+    assert_eq!(events.len(), 1, "exactly one unproto frame emitted");
+    assert_eq!(events[0].0, "unproto-frame");
+    let p = &events[0].1;
+    assert_eq!(p["source"], "KK6SEN");
+    assert_eq!(p["dest"], "JOSH");
+    assert_eq!(p["frame_type"], "UI+");
+    assert!(
+        p["info"].as_str().unwrap_or("").contains("hello board"),
+        "info carries the payload text: {:?}",
+        p["info"]
+    );
+}

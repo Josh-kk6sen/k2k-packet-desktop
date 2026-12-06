@@ -53,6 +53,9 @@ pub const CMD_UNPROTO: u8 = b'M';
 pub const CMD_UNPROTO_VIA: u8 = b'V';
 /// Toggle monitoring of channel activity on/off.
 pub const CMD_MONITOR_TOGGLE: u8 = b'm';
+/// Toggle OpenTNC's **raw** monitor on/off. Only this flag is read by
+/// `agw_monitor_raw()` — see `build_raw_monitor_toggle`.
+pub const CMD_MONITOR_RAW_TOGGLE: u8 = b'k';
 /// Leave AGWPE-over-serial mode (return to the command console). A full frame
 /// whose DataKind is `'Q'`, handled by OpenTNC's `Q_handler`.
 pub const CMD_EXIT: u8 = b'Q';
@@ -75,6 +78,11 @@ pub const RSP_INFO_MON: u8 = b'I';
 pub const RSP_SUPER_MON: u8 = b'S';
 /// Echo of the station's own transmission.
 pub const RSP_OWN_TX: u8 = b'T';
+/// Raw monitor frame (OpenTNC). Carries one whole AX.25 frame preceded by a
+/// one-byte port number, sent for everything the radio port sees — heard
+/// traffic *and* our own transmissions. Direwolf has no equivalent; it uses the
+/// verbose text monitor kinds (`'U'`/`'I'`/`'S'`) and `'T'` for own TX.
+pub const RSP_MONITOR_RAW: u8 = b'K';
 /// Error or retry-out notification.
 pub const RSP_ERROR: u8 = b'E';
 
@@ -403,6 +411,17 @@ pub fn build_monitor_toggle() -> Vec<u8> {
     build_header(0, CMD_MONITOR_TOGGLE, 0x00, "", "", 0)
 }
 
+/// Build a Toggle **raw** Monitor (`'k'`) frame — header only, no payload.
+///
+/// This is the flag OpenTNC actually reads: `agw_monitor_raw()` gates its
+/// `RSP_MONITOR_RAW` (`'K'`) output on `client->monitor_raw`, which only the
+/// `'k'` handler toggles. The `'m'` handler sets `client->monitor`, which the
+/// firmware never consults — so on OpenTNC `build_monitor_toggle()` alone shows
+/// nothing. Direwolf needs `'m'`; OpenTNC needs `'k'`.
+pub fn build_raw_monitor_toggle() -> Vec<u8> {
+    build_header(0, CMD_MONITOR_RAW_TOGGLE, 0x00, "", "", 0)
+}
+
 // ── Frame Parsing ──────────────────────────────────────────
 
 /// Parse an AGWPE frame from raw bytes.
@@ -589,6 +608,20 @@ mod tests {
         let parsed = parse_frame(&frame).unwrap();
         assert_eq!(parsed.kind, CMD_MONITOR_TOGGLE);
         assert_eq!(parsed.data_len, 0);
+    }
+
+    /// OpenTNC ignores `'m'` (its handler sets a flag the firmware never reads)
+    /// and only sends monitor frames after `'k'`. The two toggles must not
+    /// collapse into one.
+    #[test]
+    fn test_build_raw_monitor_toggle() {
+        let frame = build_raw_monitor_toggle();
+        assert_eq!(frame[4], b'k', "raw-monitor toggle is 'k'");
+        let parsed = parse_frame(&frame).unwrap();
+        assert_eq!(parsed.kind, CMD_MONITOR_RAW_TOGGLE);
+        assert_eq!(parsed.data_len, 0);
+        assert_ne!(CMD_MONITOR_RAW_TOGGLE, CMD_MONITOR_TOGGLE);
+        assert_eq!(RSP_MONITOR_RAW, b'K', "OpenTNC's raw monitor reply kind");
     }
 
     #[test]
