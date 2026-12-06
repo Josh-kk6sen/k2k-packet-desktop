@@ -300,6 +300,15 @@ pub async fn enter_agwpe(
     }
 
     if saw_prompt {
+        // The AGWPE command is HIDDEN in Normal console mode — `AGWPE NOW` is
+        // rejected with "Unknown command: AGWPE" until expert mode is on (the
+        // command only appears in `help` after `MODE expert`). Send it first.
+        // Verified on hardware: NA6D, 2026-12.
+        writer
+            .try_send_blocking(b"MODE expert\r")
+            .map_err(|e| format!("Could not send MODE expert: {e}"))?;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let _ = read_for(reader, Duration::from_millis(300)).await;
         writer
             .try_send_blocking(b"AGWPE NOW\r")
             .map_err(|e| format!("Could not send AGWPE NOW: {e}"))?;
@@ -307,7 +316,7 @@ pub async fn enter_agwpe(
         // the mode is active; wait past that, then discard the banner text.
         tokio::time::sleep(Duration::from_millis(1300)).await;
         let _ = read_for(reader, Duration::from_millis(300)).await;
-        log::info!("serial: sent AGWPE NOW; OpenTNC AGWPE mode active");
+        log::info!("serial: MODE expert + AGWPE NOW sent; OpenTNC AGWPE mode active");
     } else {
         log::info!("serial: no command prompt — assuming OpenTNC is already in AGWPE mode");
     }
@@ -716,5 +725,26 @@ mod tests {
     fn kiss_exit_differs_by_dialect() {
         assert_eq!(kiss_exit(TncDialect::OpenTnc), b"\xc0\xff\xc0");
         assert_eq!(kiss_exit(TncDialect::Kantronics), KISS_EXIT);
+    }
+
+    /// `AGWPE` is hidden in Normal console mode, so the entry must send
+    /// `MODE expert` first — otherwise the TNC answers "Unknown command: AGWPE"
+    /// and never enters AGWPE. Verified on hardware (NA6D).
+    #[tokio::test]
+    async fn agwpe_entry_sends_mode_expert_before_agwpe_now() {
+        let (mut w, mut r, sim) = dialect_harness();
+        enter_agwpe(&mut w, &mut r)
+            .await
+            .expect("AGWPE entry must succeed when a prompt is present");
+        drop(w);
+        let sent = sim.await.unwrap();
+        let expert = sent.windows(11).position(|x| x == b"MODE expert");
+        let agwpe = sent.windows(9).position(|x| x == b"AGWPE NOW");
+        assert!(expert.is_some(), "expected MODE expert: {:?}", clip(&sent));
+        assert!(agwpe.is_some(), "expected AGWPE NOW: {:?}", clip(&sent));
+        assert!(
+            expert.unwrap() < agwpe.unwrap(),
+            "MODE expert must precede AGWPE NOW"
+        );
     }
 }
