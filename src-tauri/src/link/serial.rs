@@ -49,6 +49,73 @@ pub fn kiss_exit(dialect: TncDialect) -> &'static [u8] {
     }
 }
 
+/// OpenTNC's AGWPE reader consumes a fixed 36-byte header, so any junk left in
+/// its buffer shifts every following frame off a header boundary. 3 escape
+/// bytes + 33 zeros = one whole bogus header (dataKind `0` → no handler), which
+/// re-aligns the parser so the `Q` frame that follows is read cleanly.
+const AGW_NULL_REALIGN: usize = 33;
+
+/// Bytes that return an OpenTNC to its command console from **any** state — the
+/// console, KISS, or AGWPE — without knowing which one it is in. This is what
+/// makes "always free the TNC on disconnect" possible: an in-memory record of
+/// what mode we entered is not trustworthy (a crash or a window close clears it
+/// while the TNC stays in-mode), so the escape must not depend on it.
+///
+/// Safe in all three states:
+/// * **KISS** — `C0 FF C0` comes first and alone, so it leaves KISS with no
+///   phantom frame queued for transmission; the rest then lands on the console.
+/// * **AGWPE** — the three escape bytes land in the header buffer; the 33 zeros
+///   complete that bogus header, and the following `Q` frame is then parsed on a
+///   clean boundary and exits AGWPE (`Q_handler`).
+/// * **Console** — every byte is inert or an unknown command.
+///
+/// A trailing CR wakes the prompt so the next program sees a live `cmd:`.
+pub fn console_reset(dialect: TncDialect) -> Vec<u8> {
+    match dialect {
+        TncDialect::Kantronics => {
+            let mut v = KISS_EXIT.to_vec();
+            v.push(b'\r');
+            v
+        }
+        TncDialect::OpenTnc => {
+            let mut v = kiss_exit(TncDialect::OpenTnc).to_vec();
+            v.extend(std::iter::repeat(0u8).take(AGW_NULL_REALIGN));
+            v.extend_from_slice(&crate::agw::build_exit());
+            v.push(b'\r');
+            v
+        }
+    }
+}
+
+/// Send [`console_reset`] and wait for the `cmd:` prompt. Returns whether the
+/// console answered. Bounded retries: leaving a mode is followed by the
+/// power-up banner, which can take a moment.
+pub async fn reset_to_console(
+    writer: &mut SerialWriter,
+    reader: &mut SerialReader,
+    dialect: TncDialect,
+) -> Result<bool, String> {
+    writer
+        .try_send_blocking(&console_reset(dialect))
+        .map_err(|e| format!("Could not send console reset: {e}"))?;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let mut seen = Vec::new();
+    for _ in 0..8 {
+        writer
+            .try_send_blocking(b"\r")
+            .map_err(|e| format!("Could not send CR: {e}"))?;
+        let chunk = read_for(reader, Duration::from_millis(350)).await;
+        if chunk.is_empty() && !seen.is_empty() {
+            break;
+        }
+        seen.extend_from_slice(&chunk);
+        if contains(&seen, b"cmd:") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// How long the I/O thread blocks in `read()` before it checks its outbound
 /// queue. 10 ms keeps TX latency invisible at 9600 baud without spinning.
 const POLL_TIMEOUT_MS: u64 = 10;
@@ -177,37 +244,16 @@ pub async fn enter_kiss(
     reader: &mut SerialReader,
     dialect: TncDialect,
 ) -> Result<(), String> {
-    // 1) Leave KISS if we are in it. Harmless noise if we are not.
-    writer
-        .try_send_blocking(kiss_exit(dialect))
-        .map_err(|e| format!("Could not send KISS exit: {e}"))?;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-
-    // 2) Get a command-mode prompt. Retry a few times: leaving KISS is
-    // followed by the power-up banner, which can take a moment.
-    let mut saw_prompt = false;
-    let mut seen = Vec::new();
-    for _ in 0..8 {
-        writer
-            .try_send_blocking(b"\r")
-            .map_err(|e| format!("Could not send CR: {e}"))?;
-        let chunk = read_for(reader, Duration::from_millis(350)).await;
-        if chunk.is_empty() && !seen.is_empty() {
-            break;
-        }
-        seen.extend_from_slice(&chunk);
-        if contains(&seen, b"cmd:") {
-            saw_prompt = true;
-            break;
-        }
-    }
-    if !saw_prompt {
-        return Err(format!(
+    // 1) Always return to the command console first, whatever mode a previous
+    // session (or a crash) left the TNC in — KISS, AGWPE, or none — then demand
+    // the prompt before touching the mode. Without this an OpenTNC stranded in
+    // AGWPE silently ignores the KISS handshake below.
+    if !reset_to_console(writer, reader, dialect).await? {
+        return Err(
             "TNC is not answering in command mode at this baud. Check the baud rate \
-             (ABAUD), that the TNC is powered, and that no other program holds the port. \
-             Heard: {}",
-            clip(&seen)
-        ));
+             (ABAUD), that the TNC is powered, and that no other program holds the port."
+                .to_string(),
+        );
     }
 
     match dialect {
@@ -272,54 +318,39 @@ pub async fn enter_kiss(
 /// mode.  Send Q packets to exit", then waits a second before the mode is live).
 /// Unlike the Kantronics KISS handshake there is no `INTFACE`/`RESET` and no
 /// acknowledgement of the mode switch — so this cannot confirm success, and must
-/// not demand one. If the TNC is already in AGWPE mode (a prior session that did
-/// not revert) the command console is silent: we then send nothing and let the
-/// frame reader talk to the TNC as-is, rather than injecting ASCII into an AGWPE
-/// stream.
+/// not demand one. A prior session that did not revert leaves the console silent
+/// (OpenTNC is stuck in KISS or AGWPE); [`reset_to_console`] is sent first to
+/// free it from *either* mode before `AGWPE NOW`, so the entry always starts from
+/// a known console and never injects ASCII into a live AGWPE stream.
 pub async fn enter_agwpe(
     writer: &mut SerialWriter,
     reader: &mut SerialReader,
 ) -> Result<(), String> {
-    // Look for a command prompt. It is only present when the TNC is NOT already
-    // in AGWPE mode.
-    let mut saw_prompt = false;
-    let mut seen = Vec::new();
-    for _ in 0..8 {
-        writer
-            .try_send_blocking(b"\r")
-            .map_err(|e| format!("Could not send CR: {e}"))?;
-        let chunk = read_for(reader, Duration::from_millis(350)).await;
-        if chunk.is_empty() && !seen.is_empty() {
-            break;
-        }
-        seen.extend_from_slice(&chunk);
-        if contains(&seen, b"cmd:") {
-            saw_prompt = true;
-            break;
-        }
+    // Always return to the command console first, whatever mode a previous
+    // session (or a crash) left the TNC in — KISS, AGWPE, or none.
+    if !reset_to_console(writer, reader, TncDialect::OpenTnc).await? {
+        return Err(
+            "TNC did not answer in command mode — check the port and the baud rate.".to_string(),
+        );
     }
 
-    if saw_prompt {
-        // The AGWPE command is HIDDEN in Normal console mode — `AGWPE NOW` is
-        // rejected with "Unknown command: AGWPE" until expert mode is on (the
-        // command only appears in `help` after `MODE expert`). Send it first.
-        // Verified on hardware: NA6D, 2026-12.
-        writer
-            .try_send_blocking(b"MODE expert\r")
-            .map_err(|e| format!("Could not send MODE expert: {e}"))?;
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let _ = read_for(reader, Duration::from_millis(300)).await;
-        writer
-            .try_send_blocking(b"AGWPE NOW\r")
-            .map_err(|e| format!("Could not send AGWPE NOW: {e}"))?;
-        // The firmware sleeps ~1 s after printing "Entering AGW mode…" before
-        // the mode is active; wait past that, then discard the banner text.
-        tokio::time::sleep(Duration::from_millis(1300)).await;
-        let _ = read_for(reader, Duration::from_millis(300)).await;
-        log::info!("serial: MODE expert + AGWPE NOW sent; OpenTNC AGWPE mode active");
-    } else {
-        log::info!("serial: no command prompt — assuming OpenTNC is already in AGWPE mode");
-    }
+    // The AGWPE command is HIDDEN in Normal console mode — `AGWPE NOW` is
+    // rejected with "Unknown command: AGWPE" until expert mode is on (the
+    // command only appears in `help` after `MODE expert`). Send it first.
+    // Verified on hardware: NA6D, 2026-12.
+    writer
+        .try_send_blocking(b"MODE expert\r")
+        .map_err(|e| format!("Could not send MODE expert: {e}"))?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let _ = read_for(reader, Duration::from_millis(300)).await;
+    writer
+        .try_send_blocking(b"AGWPE NOW\r")
+        .map_err(|e| format!("Could not send AGWPE NOW: {e}"))?;
+    // The firmware sleeps ~1 s after printing "Entering AGW mode…" before the
+    // mode is active; wait past that, then discard the banner text.
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let _ = read_for(reader, Duration::from_millis(300)).await;
+    log::info!("serial: MODE expert + AGWPE NOW sent; OpenTNC AGWPE mode active");
     Ok(())
 }
 
@@ -746,5 +777,58 @@ mod tests {
             expert.unwrap() < agwpe.unwrap(),
             "MODE expert must precede AGWPE NOW"
         );
+    }
+
+    /// `console_reset` must be safe from every mode: the KISS escape comes
+    /// first and alone (so no phantom frame is queued for transmission), then a
+    /// NUL run lands an AGWPE parser back on a 36-byte header boundary, then a
+    /// well-formed `Q` frame exits AGWPE.
+    #[test]
+    fn console_reset_is_state_independent() {
+        let seq = console_reset(TncDialect::OpenTnc);
+        assert_eq!(&seq[..3], b"\xc0\xff\xc0", "KISS escape must come first");
+        let q = 3 + AGW_NULL_REALIGN; // 3 escape + 33 pad = one whole header
+        assert!(seq[q..q + 3].iter().all(|b| *b == 0), "realign padding");
+        assert_eq!(seq[q + 4], b'Q', "Q frame dataKind on the header boundary");
+        assert_eq!(seq.len(), q + 36 + 1, "Q frame then a trailing CR");
+        assert_eq!(*seq.last().unwrap(), b'\r');
+    }
+
+    /// A Kantronics gets only its own KISS exit — never AGWPE bytes, which its
+    /// command parser would echo as junk.
+    #[test]
+    fn console_reset_kantronics_is_just_the_exit() {
+        let seq = console_reset(TncDialect::Kantronics);
+        assert!(seq.starts_with(KISS_EXIT));
+        assert_eq!(*seq.last().unwrap(), b'\r');
+        assert!(!seq.contains(&b'Q'), "no AGWPE frame for a Kantronics");
+    }
+
+    /// Entry always frees the TNC from a leftover mode before switching: the
+    /// state-independent reset is the first thing on the wire.
+    #[tokio::test]
+    async fn entry_resets_before_switching_mode() {
+        for dialect in [TncDialect::OpenTnc, TncDialect::Kantronics] {
+            let (mut w, mut r, sim) = dialect_harness();
+            enter_kiss(&mut w, &mut r, dialect).await.unwrap();
+            drop(w);
+            let sent = sim.await.unwrap();
+            assert!(
+                sent.starts_with(&console_reset(dialect)),
+                "reset must precede the {:?} handshake",
+                dialect
+            );
+        }
+    }
+
+    /// AGWPE entry resets to the console first, so an OpenTNC stranded in KISS
+    /// by a previous session still gets its `MODE expert` + `AGWPE NOW`.
+    #[tokio::test]
+    async fn agwpe_entry_resets_before_expert_mode() {
+        let (mut w, mut r, sim) = dialect_harness();
+        enter_agwpe(&mut w, &mut r).await.unwrap();
+        drop(w);
+        let sent = sim.await.unwrap();
+        assert!(sent.starts_with(&console_reset(TncDialect::OpenTnc)));
     }
 }

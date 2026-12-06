@@ -399,10 +399,14 @@ pub async fn kiss_disconnect_impl(
                 c.info.host.clone(),
                 c.info.port,
             ));
-            // Only a session that put the TNC INTO a mode may take it out again;
-            // writing exit bytes into a terminal-mode session just puts junk on
-            // the user's screen. KISS (Kantronics serial + OpenTNC KISS) reverts
-            // with `C0 FF C0`; AGWPE-over-serial reverts with an AGWPE `Q` frame.
+            // OpenTNC is ALWAYS returned to its command console, whatever mode
+            // the session was in and whatever the in-memory record says: that
+            // record is cleared on teardown (a crash or a window close) while
+            // the TNC stays in-mode, and an OpenTNC left in AGWPE silently
+            // swallows the next KISS session's frames. `console_reset` is safe
+            // whichever mode it is actually in, so it needs no gating. A
+            // Kantronics still only reverts when we put it into KISS — writing
+            // exit bytes into a terminal-mode screen just prints junk.
             let entered_kiss = serial
                 && kiss_entered()
                     .lock()
@@ -412,38 +416,22 @@ pub async fn kiss_disconnect_impl(
                 .lock()
                 .map(|mut set| set.remove(&id))
                 .unwrap_or(false);
-            if serial && entered_kiss {
-                sent_kiss_exit = true;
+            if serial && (open_tnc || entered_kiss || entered_agw) {
                 if let Some(session::ClientStream::Serial(w)) = c.stream.as_mut() {
                     use tokio::io::AsyncWriteExt;
-                    // Leave KISS with the dialect's own exit (OpenTNC documents
-                    // the bare `C0 FF C0`; a Kantronics re-syncs on the padded
-                    // form). The trailing CR wakes the command prompt so the next
-                    // program sees a live `cmd:`, not silence.
                     let dialect = if open_tnc {
                         crate::link::serial::TncDialect::OpenTnc
                     } else {
                         crate::link::serial::TncDialect::Kantronics
                     };
-                    let mut exit = crate::link::serial::kiss_exit(dialect).to_vec();
-                    exit.push(b'\r');
+                    let exit = crate::link::serial::console_reset(dialect);
+                    sent_kiss_exit = true;
                     if let Err(e) = w.write_all(&exit).await {
-                        log::warn!("serial: could not send KISS exit on disconnect: {e}");
+                        log::warn!("serial: could not free the TNC on disconnect: {e}");
                     }
                     // Give the I/O thread time to actually put the bytes on the
                     // wire before the stream is dropped.
-                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                }
-            } else if entered_agw {
-                if let Some(session::ClientStream::Serial(w)) = c.stream.as_mut() {
-                    use tokio::io::AsyncWriteExt;
-                    // A well-formed AGWPE 'Q' frame returns the TNC to its
-                    // command console (firmware Q_handler), then we drop the port.
-                    let exit = crate::agw::build_exit();
-                    if let Err(e) = w.write_all(&exit).await {
-                        log::warn!("serial: could not send AGWPE exit on disconnect: {e}");
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                 }
             }
         }
