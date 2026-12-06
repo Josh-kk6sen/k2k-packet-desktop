@@ -1082,6 +1082,11 @@ pub async fn agw_disconnect_server_impl(
 ) -> Result<(), String> {
     // Explicit teardown: keep the auto-connect supervisor hands-off.
     state.set_autoconnect_suppressed(true).await;
+    // An OpenTNC in AGWPE mode reaches its teardown through here (its protocol
+    // is OPEN_TNC but it speaks AGWPE), so the serial TNC must be returned to its
+    // command console here too — otherwise it is left stuck in AGWPE and the
+    // next KISS session's frames are silently swallowed.
+    crate::commands::link_ctl::free_serial_tnc(state, &id).await;
     let found = remove_connection_by_id(state, &id).await;
     if !found {
         return Err("Connection not found".to_string());

@@ -365,6 +365,60 @@ pub(crate) async fn serial_device_in_use(state: &session::AppState, device: &str
     false
 }
 
+/// Return a serial TNC to its command console before its connection is torn
+/// down.
+///
+/// OpenTNC is ALWAYS freed: an in-memory record of what mode we entered is
+/// cleared on teardown (a crash, or a window close) while the TNC stays in-mode,
+/// so the reset cannot depend on it — and `console_reset` is safe whichever mode
+/// the unit is actually in (KISS, AGWPE, or already at the console). A
+/// Kantronics only reverts when this session put it into KISS; writing exit
+/// bytes into a terminal-mode screen just prints junk. Returns whether anything
+/// was sent.
+pub(crate) async fn free_serial_tnc(state: &session::AppState, id: &str) -> bool {
+    use tokio::io::AsyncWriteExt;
+    let client_arc = match find_client(state, id).await {
+        Some(arc) => arc,
+        None => return false,
+    };
+    let mut c = client_arc.lock().await;
+    let open_tnc = matches!(c.protocol, session::Protocol::OPEN_TNC);
+    let serial = matches!(
+        c.protocol,
+        session::Protocol::SERIAL | session::Protocol::OPEN_TNC
+    );
+    if !serial {
+        return false;
+    }
+    let entered_kiss = kiss_entered()
+        .lock()
+        .map(|mut set| set.remove(id))
+        .unwrap_or(false);
+    let entered_agw = agw_entered()
+        .lock()
+        .map(|mut set| set.remove(id))
+        .unwrap_or(false);
+    if !(open_tnc || entered_kiss || entered_agw) {
+        return false;
+    }
+    if let Some(session::ClientStream::Serial(w)) = c.stream.as_mut() {
+        let dialect = if open_tnc {
+            crate::link::serial::TncDialect::OpenTnc
+        } else {
+            crate::link::serial::TncDialect::Kantronics
+        };
+        let exit = crate::link::serial::console_reset(dialect);
+        if let Err(e) = w.write_all(&exit).await {
+            log::warn!("serial: could not free the TNC on disconnect: {e}");
+        }
+        // Give the I/O thread time to actually put the bytes on the wire before
+        // the stream is dropped.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        return true;
+    }
+    false
+}
+
 /// Disconnect from the KISS TCP TNC and clean up all resources.
 ///
 /// Aborts the reader task, all keep-alive timers, and the ID beacon.
@@ -378,64 +432,21 @@ pub async fn kiss_disconnect_impl(
     // must not put it straight back up.
     state.set_autoconnect_suppressed(true).await;
 
-    // A hardware TNC has no socket to close: it stays in KISS mode after we
-    // stop talking, and in KISS it ignores every ASCII command, so the port is
-    // dead to any other program (and to the next run of this app if the user
-    // turned the setup step off). Leave it as we found it — send the KISS exit
-    // sequence so it drops back to command mode.
+    // Capture the endpoint for the event/log while the connection still exists.
     let mut closed_endpoint: Option<(String, String, u16)> = None;
-    let mut sent_kiss_exit = false;
-    {
-        let client_arc = find_client(state, &id).await;
-        if let Some(arc) = client_arc {
-            let mut c = arc.lock().await;
-            let open_tnc = matches!(c.protocol, session::Protocol::OPEN_TNC);
-            let serial = matches!(
-                c.protocol,
-                session::Protocol::SERIAL | session::Protocol::OPEN_TNC
-            );
-            closed_endpoint = Some((
-                format!("{:?}", c.protocol),
-                c.info.host.clone(),
-                c.info.port,
-            ));
-            // OpenTNC is ALWAYS returned to its command console, whatever mode
-            // the session was in and whatever the in-memory record says: that
-            // record is cleared on teardown (a crash or a window close) while
-            // the TNC stays in-mode, and an OpenTNC left in AGWPE silently
-            // swallows the next KISS session's frames. `console_reset` is safe
-            // whichever mode it is actually in, so it needs no gating. A
-            // Kantronics still only reverts when we put it into KISS — writing
-            // exit bytes into a terminal-mode screen just prints junk.
-            let entered_kiss = serial
-                && kiss_entered()
-                    .lock()
-                    .map(|mut set| set.remove(&id))
-                    .unwrap_or(false);
-            let entered_agw = agw_entered()
-                .lock()
-                .map(|mut set| set.remove(&id))
-                .unwrap_or(false);
-            if serial && (open_tnc || entered_kiss || entered_agw) {
-                if let Some(session::ClientStream::Serial(w)) = c.stream.as_mut() {
-                    use tokio::io::AsyncWriteExt;
-                    let dialect = if open_tnc {
-                        crate::link::serial::TncDialect::OpenTnc
-                    } else {
-                        crate::link::serial::TncDialect::Kantronics
-                    };
-                    let exit = crate::link::serial::console_reset(dialect);
-                    sent_kiss_exit = true;
-                    if let Err(e) = w.write_all(&exit).await {
-                        log::warn!("serial: could not free the TNC on disconnect: {e}");
-                    }
-                    // Give the I/O thread time to actually put the bytes on the
-                    // wire before the stream is dropped.
-                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                }
-            }
-        }
+    if let Some(arc) = find_client(state, &id).await {
+        let c = arc.lock().await;
+        closed_endpoint = Some((
+            format!("{:?}", c.protocol),
+            c.info.host.clone(),
+            c.info.port,
+        ));
     }
+
+    // A hardware TNC has no socket to close: it stays in KISS or AGWPE mode
+    // after we stop talking, so free it back to its command console before the
+    // stream is dropped.
+    let sent_kiss_exit = free_serial_tnc(state, &id).await;
 
     let found = remove_connection_by_id(state, &id).await;
     if !found {
