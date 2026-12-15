@@ -468,6 +468,7 @@ async fn dispatch(ctx: &Ctx, cmd: &str, a: &Value) -> Result<Value, String> {
         plain  "tnc_console_send" => crate::commands::tnc_console_send_impl => (line) => Value::from;
         // ── message board admin console ──
         plain  "tnc_console_ctrl_c" => crate::commands::tnc_console_ctrl_c_impl => () => |_| Value::Null;
+        plain  "tnc_console_write" => crate::commands::tnc_console_write_impl => (text) => |_| Value::Null;
         plain  "tnc_console_close" => crate::commands::tnc_console_close_impl => (enter_kiss) => Value::from;
         plain  "save_settings" => crate::settings::save_settings => (settings) => |_| Value::Null;
         // ── settings / history / logs ──

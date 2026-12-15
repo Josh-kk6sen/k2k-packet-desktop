@@ -2,11 +2,15 @@
 //
 // A TNC in KISS mode ignores ASCII, so this window is a mode of its own: it
 // takes the serial port, leaves KISS with `C0 FF C0`, and puts the TNC at its
-// `cmd:` prompt. Commands go out as text; the TNC's output arrives on its own
-// (the `tnc-console-data` event), exactly as the unit sent it — no parsing,
-// because DISP/HELP/MHEARD are multi-line and `*** CONNECTED` answers only when
-// the far end does. Closing can send the TNC back to KISS so the next Connect
-// is instant.
+// `cmd:` prompt. From there it is a real terminal, not a command runner:
+//
+//   * Every keystroke is written raw, as typed — no line buffering, no CR
+//     appended. The unit runs ECHO ON, so what you type comes back on the
+//     stream and is drawn by that echo (exactly like picocom). Once connected,
+//     the same bytes are packet payload, and the TNC's own line editing
+//     ($08 delete / $18 canline / $12 redisplay) only works if it sees them.
+//   * Output is rendered as it arrives, including a partial line, so typing is
+//     visible immediately and the prompt sits where you are typing.
 //
 // The button lives in the top bar and only appears for KISS-SERIAL, because no
 // other transport has a command channel.
@@ -16,28 +20,66 @@ import { k2kSerialTarget, k2kLogSystem, k2kSerialSession } from "./app/connectio
 
 let isOpen = false;
 let opening = false;
-let history = [];
-let histPos = -1;
+
+// Serialised write queue: keystrokes must reach the TNC in order, and each
+// invoke is its own async round trip.
+let sendChain = Promise.resolve();
 
 function el(id) {
   return document.getElementById(id);
 }
 
-function append(text, cls) {
+// ── Terminal rendering ───────────────────────────────────────────────────
+//
+// The pane is a character stream, not a list of lines: the unit prints `cmd:`
+// with no trailing CR, so the prompt and the echoed typing share a line. Keep
+// the current line element so echoed characters append to it, and start a new
+// one on CR/LF. Backspace ($08) erases the last character of the current line.
+let curLine = null;
+
+function newLine(out) {
+  curLine = document.createElement("div");
+  out.appendChild(curLine);
+}
+
+function termReset() {
+  curLine = null;
+}
+
+function termWrite(text) {
+  const out = el("tnc-output");
+  if (!out || !text) return;
+  // The unit terminates lines with CR (often CRLF). A lone CR is a newline
+  // here, and CRLF must not become a blank line.
+  const s = String(text).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  for (const ch of s) {
+    if (ch === "\n") {
+      // A CR with nothing before it is a blank line; otherwise it just ends
+      // the line we were on.
+      if (!curLine) newLine(out);
+      curLine = null;
+      continue;
+    }
+    if (ch === "\b") {
+      if (curLine) curLine.textContent = curLine.textContent.slice(0, -1);
+      continue;
+    }
+    if (!curLine) newLine(out);
+    curLine.textContent += ch;
+  }
+  out.scrollTop = out.scrollHeight;
+}
+
+// App-level notes (opening, errors) always own their own line.
+function termNote(text, cls) {
   const out = el("tnc-output");
   if (!out) return;
+  curLine = null;
   const div = document.createElement("div");
   if (cls) div.className = cls;
   div.textContent = text;
   out.appendChild(div);
   out.scrollTop = out.scrollHeight;
-}
-
-function setBusy(busy) {
-  const btn = el("tnc-send");
-  const input = el("tnc-input");
-  if (btn) btn.disabled = busy;
-  if (input) input.disabled = busy;
 }
 
 function currentTarget() {
@@ -201,8 +243,7 @@ function toggleExpand() {
   saveGeom();
   const out = el("tnc-output");
   if (out) out.scrollTop = out.scrollHeight;
-  const input = el("tnc-input");
-  if (input && isOpen) input.focus();
+  focusPane();
 }
 
 // One mouse-drag helper for both moving and resizing: window-level listeners so
@@ -340,104 +381,101 @@ async function loadGeom() {
   applyGeom();
 }
 
+function focusPane() {
+  const out = el("tnc-output");
+  if (out && isOpen) out.focus();
+}
+
 async function doOpen() {
   const { device, baud } = currentTarget();
   const label = el("tnc-device-label");
   if (!device) {
-    append("No serial port configured. Set one in Settings → Serial TNC.", "tnc-err");
+    termNote("No serial port configured. Set one in Settings → Serial TNC.", "tnc-err");
     return;
   }
   if (label) label.textContent = device + " @ " + baud + " baud";
   // These notes go BEFORE the banner: the banner ends with the prompt, and the
   // next thing typed is appended to that line.
-  append("Opening " + device + " at " + baud + " baud…", "tnc-dim");
-  append("The TNC is NOT in KISS mode while this window is open.", "tnc-dim");
-  setBusy(true);
+  termNote("Opening " + device + " at " + baud + " baud…", "tnc-dim");
+  termNote("The TNC is NOT in KISS mode while this window is open.", "tnc-dim");
   try {
     const text = await invoke("tnc_console_open", { device: device, baud: baud });
     isOpen = true;
-    if (text) append(text.replace(/\r/g, ""));
+    if (text) termWrite(text);
   } catch (e) {
-    append(String(e), "tnc-err");
+    termNote(String(e), "tnc-err");
     // "already open" means a session exists that this window did not create
     // (an earlier failed close, or another tab): adopt it rather than leaving
     // the pane dead.
     isOpen = await sessionAlive();
   } finally {
-    setBusy(false);
-    const input = el("tnc-input");
-    if (input && isOpen) input.focus();
+    focusPane();
   }
 }
 
-// A terminal puts what you type on the prompt line, so do that: append the
-// command to the trailing `cmd:` instead of printing a separate "> cmd" row.
-function appendInline(text) {
-  const out = el("tnc-output");
-  if (!out) return;
-  const last = out.lastElementChild;
-  if (last && !last.className && /cmd:\s*$/.test(last.textContent)) {
-    // White for what the user typed, green for everything the TNC said —
-    // including the `cmd:` prompt it sits on.
-    const span = document.createElement("span");
-    span.className = "tnc-typed";
-    span.textContent = text;
-    last.appendChild(span);
-    out.scrollTop = out.scrollHeight;
-  } else {
-    append(text);
+// ── Raw terminal input ───────────────────────────────────────────────────
+//
+// The write path is raw bytes, exactly as typed. No line is buffered and no CR
+// is appended, so the TNC's own line editing and ECHO ON drive the display.
+
+function bytesForKey(e) {
+  if (e.altKey || e.metaKey) return null;
+  if (e.ctrlKey) {
+    // Ctrl-A..Ctrl-_ map to 0x01..0x1F (Ctrl-C = the TNC's COMMAND $03).
+    if (e.key.length !== 1) return null;
+    const code = e.key.toUpperCase().charCodeAt(0);
+    if (code >= 64 && code <= 95) return String.fromCharCode(code - 64);
+    return null;
   }
+  switch (e.key) {
+    case "Enter": return "\r";
+    case "Backspace": return "\x08"; // the TNC's DELETE ($08)
+    case "Tab": return "\t";
+    default: break;
+  }
+  // Escape is left to the window (it closes the console); arrows and the other
+  // named keys are not mapped.
+  if (e.key.length === 1) return e.key;
+  return null;
 }
 
-async function doSend() {
-  const input = el("tnc-input");
-  if (!input || !isOpen) return;
-  const line = input.value.trim();
-  input.value = "";
-  // A terminal sends one CR on an empty line — that is how a node is asked for
-  // its prompt. It used to be swallowed as "nothing typed".
-  if (line) {
-    history.push(line);
-    histPos = history.length;
-    appendInline(line);
-  }
-  try {
-    await invoke("tnc_console_send", { line: line });
-  } catch (e) {
-    append(String(e), "tnc-err");
-    // A send fails when the port went away (USB unplugged, service restart).
-    // Ask the backend instead of leaving a window that looks live but is not.
-    if (!(await sessionAlive())) {
-      isOpen = false;
-      append("Console session is closed — reopen the console.", "tnc-dim");
-    }
-  }
-  input.focus();
-}
-
-// The TNC's command character (`COMMAND $03`). A text input cannot carry a
-// control byte, so Ctrl-C is captured here and sent as one raw 0x03: it is how
-// you get `cmd:` back while connected, and how you leave a node prompt.
-async function doCtrlC() {
-  if (!isOpen) return;
-  try {
-    await invoke("tnc_console_ctrl_c");
-  } catch (e) {
-    append(String(e), "tnc-err");
-  }
-}
-
-// Streamed output: complete lines, as the TNC sent them. One div per line so
-// the pane keeps its scrollback and stays selectable.
-function appendStreamed(text) {
-  const out = el("tnc-output");
-  if (!out || !text) return;
-  String(text).split("\n").forEach(function (line) {
-    const div = document.createElement("div");
-    div.textContent = line;
-    out.appendChild(div);
+function sendRaw(text) {
+  if (!isOpen || !text) return;
+  sendChain = sendChain.then(function () {
+    return invoke("tnc_console_write", { text: text }).catch(async function (e) {
+      termNote(String(e), "tnc-err");
+      // A send fails when the port went away (USB unplugged, service restart).
+      // Ask the backend instead of leaving a window that looks live but is not.
+      if (!(await sessionAlive())) {
+        isOpen = false;
+        termNote("Console session is closed — reopen the console.", "tnc-dim");
+      }
+    });
   });
-  out.scrollTop = out.scrollHeight;
+}
+
+function onKey(e) {
+  if (!isOpen) return;
+  // Ctrl-C is both the TNC's command character and the browser's copy. With a
+  // selection, let the browser copy; otherwise send 0x03.
+  if (e.ctrlKey && (e.key === "c" || e.key === "C")) {
+    const sel = window.getSelection();
+    if (sel && String(sel).length > 0) return;
+  }
+  const bytes = bytesForKey(e);
+  if (bytes === null) return;
+  e.preventDefault();
+  sendRaw(bytes);
+}
+
+function onPaste(e) {
+  if (!isOpen) return;
+  const data = (e.clipboardData || window.clipboardData);
+  const text = data ? data.getData("text") : "";
+  if (!text) return;
+  e.preventDefault();
+  // A terminal sends a pasted block as typed: newlines become CRs.
+  sendRaw(text.replace(/\r\n/g, "\r").replace(/\n/g, "\r"));
 }
 
 async function doClosePort() {
@@ -446,18 +484,15 @@ async function doClosePort() {
   // Off by default: closing the console leaves the TNC at `cmd:`, so its PBBS,
   // KA-Node and beacons keep working over RF. Opting in is the exception.
   const enterKiss = !!(back && back.checked);
-  setBusy(true);
   try {
     const msg = await invoke("tnc_console_close", { enterKiss: enterKiss });
-    append(msg, "tnc-dim");
+    termNote(msg, "tnc-dim");
     logSystem(enterKiss
       ? "KISS mode ENABLED — the TNC console put the unit back into KISS"
       : "KISS mode left DISABLED — the TNC is at its command prompt");
     isOpen = false;
   } catch (e) {
-    append(String(e), "tnc-err");
-  } finally {
-    setBusy(false);
+    termNote(String(e), "tnc-err");
   }
 }
 
@@ -484,6 +519,7 @@ function wire() {
     ov.classList.add("open");
     const out = el("tnc-output");
     if (out) out.innerHTML = "";
+    termReset();
 
     // Always confirm first: opening the console takes the TNC out of KISS, and
     // a TNC left in KISS is not "idle" even when the app has no session.
@@ -495,13 +531,14 @@ function wire() {
       return;
     }
     if (connected) {
-      append("Disconnecting the current session…", "tnc-dim");
+      termNote("Disconnecting the current session…", "tnc-dim");
       try {
         await session.disconnect();
       } catch (err) {
-        append("Disconnect reported: " + err, "tnc-dim");
+        termNote("Disconnect reported: " + err, "tnc-dim");
       }
       if (out) out.innerHTML = "";
+      termReset();
     }
 
     await doOpen();
@@ -509,9 +546,6 @@ function wire() {
       opening = false;
     }
   });
-
-  const sendBtn = el("tnc-send");
-  if (sendBtn) sendBtn.addEventListener("click", doSend);
 
   // Window chrome: expand/restore button, header drag, edge resize bands.
   const d = dialogEl();
@@ -529,12 +563,23 @@ function wire() {
     if (geom && !geom.maximized) applyGeom();
   });
 
-  // Before Framework 3 this module read the reply out of the send call, so
-  // anything asynchronous (a `C` banner, monitor text, a mailbox prompt) only
-  // appeared on the next keystroke. The backend streams it now.
+  // The pane is the terminal: it takes focus and every keystroke is written raw.
+  const pane = el("tnc-output");
+  if (pane) {
+    pane.addEventListener("keydown", onKey);
+    pane.addEventListener("paste", onPaste);
+    pane.addEventListener("mousedown", function () {
+      // Clicking the pane focuses it (tabindex), but a click that starts a text
+      // selection should not steal focus away from a running command.
+      if (!isOpen) return;
+      setTimeout(focusPane, 0);
+    });
+  }
+
+  // Streamed output: raw bytes, as the TNC sent them.
   listen("tnc-console-data", function (e) {
     const payload = (e && e.payload) || {};
-    appendStreamed(payload.text);
+    termWrite(payload.text);
   });
 
   // Esc closes the window (releasing the port, same as the X). While the
@@ -555,28 +600,6 @@ function wire() {
 
   const x = el("tnc-close-btn");
   if (x) x.addEventListener("click", closeWindow);
-
-  const input = el("tnc-input");
-  if (input) {
-    input.addEventListener("keydown", function (e) {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        doSend();
-      } else if (e.ctrlKey && (e.key === "c" || e.key === "C")) {
-        e.preventDefault();
-        doCtrlC();
-      } else if (e.key === "ArrowUp") {
-        e.preventDefault();
-        if (!history.length) return;
-        histPos = Math.max(0, histPos - 1);
-        input.value = history[histPos] || "";
-      } else if (e.key === "ArrowDown") {
-        e.preventDefault();
-        histPos = Math.min(history.length, histPos + 1);
-        input.value = history[histPos] || "";
-      }
-    });
-  }
 }
 
 if (document.readyState === "loading") {

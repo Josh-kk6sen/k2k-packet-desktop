@@ -36,6 +36,14 @@ pub async fn tnc_console_ctrl_c_impl() -> Result<(), String> {
     crate::link::console::write_raw(b"\x03").await
 }
 
+/// Write raw bytes to the TNC console with no terminator and no buffering — the
+/// console's normal write path. The UI sends one keystroke (or a paste) at a
+/// time so the TNC's own line editing and `ECHO ON` behave like a real terminal;
+/// the echoed bytes come back on the `tnc-console-data` stream.
+pub async fn tnc_console_write_impl(text: String) -> Result<(), String> {
+    crate::link::console::write_raw_str(&text).await
+}
+
 /// Close the console. With `enter_kiss`, the TNC is put back into KISS first.
 pub async fn tnc_console_close_impl(enter_kiss: bool) -> Result<String, String> {
     crate::link::console::close(enter_kiss).await

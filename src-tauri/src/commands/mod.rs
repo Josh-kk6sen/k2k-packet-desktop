@@ -331,6 +331,13 @@ pub async fn tnc_console_ctrl_c() -> Result<(), String> {
     tnc_console_ctrl_c_impl().await
 }
 
+/// Write raw bytes to the TNC console — the terminal's normal write path
+/// (Tauri command).
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn tnc_console_write(text: String) -> Result<(), String> {
+    tnc_console_write_impl(text).await
+}
+
 /// Close the TNC console (Tauri command).
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn tnc_console_close(enter_kiss: bool) -> Result<String, String> {
@@ -745,6 +752,7 @@ pub const COMMAND_SURFACE: &[&str] = &[
     "commands::tnc_console_open",
     "commands::tnc_console_send",
     "commands::tnc_console_ctrl_c",
+    "commands::tnc_console_write",
     "commands::tnc_console_close",
     "commands::tnc_console_status",
     "commands::ax25_connect",

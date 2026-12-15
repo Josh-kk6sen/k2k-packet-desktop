@@ -595,15 +595,13 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); color: var(-
 #tnc-max-btn{display:flex;align-items:center;justify-content:center;width:24px;height:24px}
 body.tnc-dragging{user-select:none;-webkit-user-select:none}
 #tnc-device-label{font-family:var(--mono);font-size:0.82em;color:var(--green);font-weight:400;margin-left:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#tnc-output{user-select:text;-webkit-user-select:text;cursor:text;flex:1;min-height:460px;max-height:64vh;overflow-y:auto;background:var(--elevated);border:1px solid var(--border);border-radius:6px;color:var(--green);padding:10px;font-size:0.87em;font-family:var(--mono);white-space:pre-wrap;line-height:1.45;box-sizing:border-box}
-#tnc-output .tnc-typed{color:var(--text)}
+#tnc-output{user-select:text;-webkit-user-select:text;cursor:text;flex:1;min-height:460px;max-height:64vh;overflow-y:auto;background:var(--elevated);border:1px solid var(--border);border-radius:6px;color:var(--green);padding:10px;font-size:0.87em;font-family:var(--mono);white-space:pre-wrap;line-height:1.45;box-sizing:border-box;outline:none}
+/* The pane IS the terminal: it takes focus and every keystroke is written raw. */
+#tnc-output:focus{border-color:var(--green);box-shadow:0 0 0 1px var(--green-dim)}
 #tnc-output .tnc-dim{color:var(--text2);font-style:italic}
 #tnc-output .tnc-err{color:#ff6b6b}
-#tnc-input-row{display:flex;gap:8px;margin-top:10px}
-#tnc-input{flex:1;background:var(--elevated);border:1px solid var(--border);border-radius:6px;color:var(--text);padding:8px 10px;font-family:var(--mono);font-size:0.87em;outline:none;box-sizing:border-box}
-#tnc-input:focus{border-color:var(--green)}
-#tnc-send{background:var(--green);color:#000;border:none;border-radius:6px;padding:8px 14px;font-weight:600;font-size:0.87em;cursor:pointer;white-space:nowrap}
-#tnc-send:hover{background:var(--green-dim)}
+#tnc-input-row{display:flex;margin-top:10px;align-items:center}
+.tnc-hint{color:var(--text2);font-size:0.8em;font-style:italic}
 #tnc-confirm{display:none;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:540px;max-width:92vw;background:var(--surface);border:1px solid var(--border);border-left:3px solid #d4a017;border-radius:10px;padding:18px 20px;color:var(--text);font-size:0.95em;box-shadow:0 16px 48px rgba(0,0,0,0.6);z-index:130;user-select:text}
 #tnc-confirm.show{display:block}
 #tnc-confirm p{margin:0 0 12px;line-height:1.5}
