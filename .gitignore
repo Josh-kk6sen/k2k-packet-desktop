@@ -30,3 +30,6 @@ Thumbs.db
 # Dev tools (not part of the app)
 git-viewer.py
 layout-test/
+
+# Hermes agent workspace (local only)
+.hermes/
