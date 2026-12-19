@@ -79,7 +79,7 @@ pub fn console_reset(dialect: TncDialect) -> Vec<u8> {
         }
         TncDialect::OpenTnc => {
             let mut v = kiss_exit(TncDialect::OpenTnc).to_vec();
-            v.extend(std::iter::repeat(0u8).take(AGW_NULL_REALIGN));
+            v.extend(std::iter::repeat_n(0u8, AGW_NULL_REALIGN));
             v.extend_from_slice(&crate::agw::build_exit());
             v.push(b'\r');
             v
