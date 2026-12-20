@@ -1338,3 +1338,96 @@ async fn sabm_retry_repeats_then_times_out() {
         "no connect timeout: timeout_event={done} final_state={state:?}"
     );
 }
+
+/// AUDIT (2026-12-19): the T3 inactivity probe used to fire silently — the
+/// retry indicator only appeared at the NEXT T1 tick, so a tab that had just
+/// noticed the peer go quiet looked idle for up to a full T1. T1 here is 3s
+/// and the assertion fires after 150ms, so an indicator arriving late would
+/// fail this test.
+#[tokio::test]
+async fn t3_probe_publishes_the_retry_indicator_immediately() {
+    use crate::kernel::output::KernelOutput;
+
+    #[derive(Default)]
+    struct Rec(std::sync::Mutex<Vec<(String, serde_json::Value)>>);
+    impl KernelOutput for Rec {
+        fn emit(&self, event: &str, payload: serde_json::Value) {
+            self.0.lock().unwrap().push((event.to_string(), payload));
+        }
+        fn load_settings(&self) -> Result<Option<crate::settings::AppSettings>, String> {
+            Ok(Some(crate::settings::AppSettings::default()))
+        }
+        fn data_dir(&self) -> std::path::PathBuf {
+            std::env::temp_dir()
+        }
+        fn log_line(&self, _msg: &str) {}
+        fn log_packet(&self, _data: &[u8], _kind: &str) {}
+        fn refresh_bbs_setup(&self) {}
+    }
+
+    let rec = std::sync::Arc::new(Rec::default());
+    let out: Arc<dyn KernelOutput> = rec.clone();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (a, b) = tokio::join!(tokio::net::TcpStream::connect(addr), async {
+        let (s, _) = listener.accept().await.unwrap();
+        s
+    },);
+    let (_read, write) = a.unwrap().into_split();
+    let _keep_connected = b;
+
+    let mut c = TcpClient::new(
+        "test".into(),
+        "board".into(),
+        "127.0.0.1".into(),
+        8001,
+        Protocol::KISS,
+        ClientStream::Tcp(write),
+        "KK6SEN".into(),
+        0,
+        &out,
+        KissTiming::default(),
+    );
+    c.info.connected = true;
+    c.ax25.ka_check_ms = 5; // look for T3 expiry almost immediately
+    c.ax25.t3_ms = 1; // 1ms of silence counts as T3 expiry
+    c.ax25.t1_ms = 3000; // LONG: proves the indicator does not wait for T1
+    c.ax25.n2_max = 5;
+
+    let mut s = Ax25Session::new(0);
+    s.state = Ax25ConnState::Connected;
+    s.remote = "N3CKF".to_string();
+    s.remote_ssid = 1;
+    s.last_rx_time = Some(std::time::Instant::now() - std::time::Duration::from_secs(3600));
+    s.invisible = false;
+    c.info.sessions = vec![s];
+
+    let client_arc = std::sync::Arc::new(tokio::sync::Mutex::new(c));
+    let loc = SessionLoc::Tab(0);
+
+    let h = spawn_keepalive(client_arc.clone(), loc, &out);
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+    let events = rec.0.lock().unwrap().clone();
+    let retry: Vec<&(String, serde_json::Value)> = events
+        .iter()
+        .filter(|(e, _)| e == "session-retry")
+        .collect();
+    let names: Vec<String> = events.iter().map(|(e, _)| e.clone()).collect();
+    println!("events={names:?}");
+    assert!(
+        !retry.is_empty(),
+        "the T3 probe published no retry indicator: events={names:?}"
+    );
+    assert_eq!(retry[0].1["retry"], 0, "armed, first T1 pending");
+    assert_eq!(retry[0].1["max"], 5, "max is N2");
+    assert_eq!(retry[0].1["text"], "N3CKF-1", "label names the peer");
+    assert_eq!(retry[0].1["t1_ms"], 3000, "countdown is one T1");
+    assert_eq!(
+        client_arc.lock().await.session_ref(loc).unwrap().state,
+        Ax25ConnState::TimerRecovery,
+        "probe hands supervision to the T1 recovery timer"
+    );
+    h.abort();
+}

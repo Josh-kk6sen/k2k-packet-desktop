@@ -219,10 +219,16 @@ pub fn spawn_keepalive(
 ) -> tokio::task::JoinHandle<()> {
     let app_handle = app_handle.clone();
     tokio::spawn(async move {
-        // Read timing values from the client
-        let (ka_check_ms, t3_ms) = {
+        // Read timing values from the client. T1/N2 ride along so the retry
+        // indicator can be published the moment the probe goes out.
+        let (ka_check_ms, t3_ms, t1_ms, n2_max) = {
             let c = client.lock().await;
-            (c.ax25.ka_check_ms, c.ax25.t3_ms)
+            (
+                c.ax25.ka_check_ms,
+                c.ax25.t3_ms,
+                c.ax25.t1_ms,
+                c.ax25.n2_max,
+            )
         };
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(ka_check_ms)).await;
@@ -256,6 +262,36 @@ pub fn spawn_keepalive(
                         s.state = Ax25ConnState::TimerRecovery;
                     }
                     ensure_recovery_timer(&mut c, &client, loc, &app_handle);
+                    // Publish the retry indicator NOW, not one T1 later: this
+                    // probe is already the first unanswered poll, so without it
+                    // the tab looks idle for up to a full T1 right after the
+                    // app has noticed the peer went quiet. `retry 0` matches the
+                    // I-frame send path (armed, first T1 pending); the recovery
+                    // timer's own ticks then count 1..N2.
+                    let (invisible, label) = {
+                        let Some(s) = c.session_ref(loc) else {
+                            break;
+                        };
+                        let label = if s.pending_text.trim().is_empty() {
+                            ax25::fmt_call(&s.remote, s.remote_ssid)
+                        } else {
+                            s.pending_text.clone()
+                        };
+                        (s.invisible, label)
+                    };
+                    drop(c);
+                    if !invisible {
+                        app_handle.emit(
+                            "session-retry",
+                            serde_json::json!({
+                                "tab": loc.index(),
+                                "retry": 0,
+                                "max": n2_max,
+                                "text": label,
+                                "t1_ms": t1_ms,
+                            }),
+                        );
+                    }
                 }
                 break;
             }
