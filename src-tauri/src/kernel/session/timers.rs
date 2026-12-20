@@ -173,19 +173,32 @@ pub(crate) fn ensure_recovery_timer(
     loc: SessionLoc,
     app_handle: &std::sync::Arc<dyn crate::kernel::output::KernelOutput>,
 ) {
-    let Some(s) = c.session_ref(loc) else {
-        return;
+    // Ask "is the supervisor actually alive?", NOT "is a handle stored?".
+    // `Ax25Session::reset()` and the teardown paths `abort()` the task
+    // without running its end-of-loop cleanup — and that cleanup is the only
+    // place the TimerBank T1 reservation is released. A handle that is
+    // finished (or was aborted) must not block a fresh supervisor.
+    let (idle, t1_ms) = {
+        let Some(s) = c.session_ref(loc) else {
+            return;
+        };
+        let idle = match &s.retry_handle {
+            Some(h) => h.is_finished(),
+            None => true,
+        };
+        (idle, c.ax25.t1_ms)
     };
-    if s.retry_handle.is_some() {
+    if !idle {
         return;
     }
-    let reserved = c.timers.schedule_in(
-        crate::kernel::timers::TimerID::new(crate::kernel::timers::TimerKind::T1, loc),
-        std::time::Duration::from_millis(c.ax25.t1_ms),
-    );
-    if reserved {
-        return;
-    } // already supervised — no duplicate
+    // Drop any reservation left behind by an aborted supervisor BEFORE
+    // reserving: `schedule_in` reports "already scheduled" for a stale slot,
+    // and bailing there is what left the next outstanding I-frame with no
+    // supervision at all (no RR poll, no N2 -> DM, UI waits forever).
+    let id = crate::kernel::timers::TimerID::new(crate::kernel::timers::TimerKind::T1, loc);
+    c.timers.cancel(id);
+    c.timers
+        .schedule_in(id, std::time::Duration::from_millis(t1_ms));
     let handle = spawn_recovery_timer(client_arc.clone(), loc, app_handle);
     if let Some(s) = c.session_mut(loc) {
         s.retry_handle = Some(handle);

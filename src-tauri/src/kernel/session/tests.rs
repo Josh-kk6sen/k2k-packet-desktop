@@ -1010,3 +1010,201 @@ fn monitored_raw_frame_reaches_unproto_panel() {
         p["info"]
     );
 }
+
+/// REGRESSION HUNT (2026-12-19, live RF hang): a C-tab I-frame sent *after*
+/// the previous frame was acked must still be supervised by T1. Real log
+/// showed `I N(S)=4 /ex` sent, never acked, and NO RR poll / DM ever
+/// followed — the UI then refused further sends with "Frame in flight".
+///
+/// This drives the two pieces the live path uses: arm the supervisor exactly
+/// like `ax25_send_iframe_impl` does (`ensure_recovery_timer`), let a first
+/// frame be acked, then arm a second unacked frame and require the supervisor
+/// to fire (TimerRecovery, then DM once N2 is exhausted).
+#[tokio::test]
+async fn iframe_after_an_ack_is_still_supervised_by_t1() {
+    let out: std::sync::Arc<dyn crate::kernel::output::KernelOutput> =
+        std::sync::Arc::new(crate::kernel::output::NullOutput);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (a, b) = tokio::join!(tokio::net::TcpStream::connect(addr), async {
+        let (s, _) = listener.accept().await.unwrap();
+        s
+    },);
+    let (_read, write) = a.unwrap().into_split();
+    let _keep_connected = b;
+
+    let mut c = TcpClient::new(
+        "test".into(),
+        "N3CKF".into(),
+        "127.0.0.1".into(),
+        8001,
+        Protocol::KISS,
+        ClientStream::Tcp(write),
+        "KK6SEN".into(),
+        0,
+        &out,
+        KissTiming::default(),
+    );
+    c.info.connected = true;
+    c.ax25.t1_ms = 25;
+    c.ax25.n2_max = 2;
+
+    let mut s = Ax25Session::new(0);
+    s.role = SessionRole::Client;
+    s.invisible = false;
+    s.remote = "N3CKF".to_string();
+    s.remote_ssid = 1;
+    s.state = Ax25ConnState::Connected;
+    c.info.sessions = vec![s];
+
+    let client_arc = std::sync::Arc::new(tokio::sync::Mutex::new(c));
+    let loc = SessionLoc::Tab(0);
+
+    // ── frame A: armed, then acked almost immediately ──
+    {
+        let mut g = client_arc.lock().await;
+        {
+            let sess = g.session_mut(loc).unwrap();
+            sess.pending_ns = Some(0);
+            sess.pending_text = "r 4".to_string();
+            sess.ns = 1;
+        }
+        ensure_recovery_timer(&mut g, &client_arc, loc, &out);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    {
+        let mut g = client_arc.lock().await;
+        g.session_mut(loc).unwrap().pending_ns = None; // the peer's ack
+    }
+    // Give the (now idle) supervisor time to notice and exit.
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+    // ── frame B: the "/ex" case — sent, never acked ──
+    {
+        let mut g = client_arc.lock().await;
+        {
+            let sess = g.session_mut(loc).unwrap();
+            sess.pending_ns = Some(1);
+            sess.pending_text = "/ex".to_string();
+            sess.ns = 2;
+        }
+        ensure_recovery_timer(&mut g, &client_arc, loc, &out);
+    }
+
+    // The supervisor must poll, then DM after N2. 25ms * (1 + 2) is tiny.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut state_seen = Ax25ConnState::Connected;
+    while std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let g = client_arc.lock().await;
+        if let Some(sess) = g.session_ref(loc) {
+            state_seen = sess.state.clone();
+            if matches!(
+                state_seen,
+                Ax25ConnState::TimerRecovery | Ax25ConnState::Disconnected
+            ) {
+                break;
+            }
+        }
+    }
+    assert!(
+        matches!(
+            state_seen,
+            Ax25ConnState::TimerRecovery | Ax25ConnState::Disconnected
+        ),
+        "frame B was left unsupervised (state stayed {state_seen:?}) — the live 'hang' reproduced"
+    );
+}
+
+/// REGRESSION (live RF hang 2026-12-19): the T1 supervisor is armed at
+/// connect while the lock is held, and the UA that completes the connection
+/// calls `reset()` — which `abort()`s that task WITHOUT running its cleanup.
+/// The cleanup is the only place that releases the `TimerBank` T1
+/// reservation, so the reservation leaks; from then on every
+/// `ensure_recovery_timer` sees `schedule_in(T1) == reserved` and bails
+/// without spawning. Result: an unacked I-frame is supervised by NOTHING —
+/// no RR poll, no N2 -> DM, the UI sits on "waiting..." forever.
+#[tokio::test]
+async fn t1_supervisor_survives_the_connect_reset() {
+    let out: std::sync::Arc<dyn crate::kernel::output::KernelOutput> =
+        std::sync::Arc::new(crate::kernel::output::NullOutput);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (a, b) = tokio::join!(tokio::net::TcpStream::connect(addr), async {
+        let (s, _) = listener.accept().await.unwrap();
+        s
+    },);
+    let (_read, write) = a.unwrap().into_split();
+    let _keep_connected = b;
+
+    let mut c = TcpClient::new(
+        "test".into(),
+        "N3CKF".into(),
+        "127.0.0.1".into(),
+        8001,
+        Protocol::KISS,
+        ClientStream::Tcp(write),
+        "KK6SEN".into(),
+        0,
+        &out,
+        KissTiming::default(),
+    );
+    c.info.connected = true;
+    c.ax25.t1_ms = 25;
+    c.ax25.n2_max = 2;
+
+    let mut s = Ax25Session::new(0);
+    s.role = SessionRole::Client;
+    s.invisible = false;
+    s.remote = "N3CKF".to_string();
+    s.remote_ssid = 1;
+    s.state = Ax25ConnState::Connected;
+    c.info.sessions = vec![s];
+
+    let client_arc = std::sync::Arc::new(tokio::sync::Mutex::new(c));
+    let loc = SessionLoc::Tab(0);
+
+    // Connect arms the supervisor, then the UA (still under the same lock,
+    // exactly as the connect impl runs) resets the session.
+    {
+        let mut g = client_arc.lock().await;
+        g.session_mut(loc).unwrap().state = Ax25ConnState::AwaitingConnect;
+        ensure_recovery_timer(&mut g, &client_arc, loc, &out);
+        g.session_mut(loc).unwrap().reset();
+        g.session_mut(loc).unwrap().state = Ax25ConnState::Connected;
+    }
+
+    // First send after the connect: this frame is never acked.
+    {
+        let mut g = client_arc.lock().await;
+        {
+            let sess = g.session_mut(loc).unwrap();
+            sess.pending_ns = Some(0);
+            sess.pending_text = "test".to_string();
+            sess.ns = 1;
+        }
+        ensure_recovery_timer(&mut g, &client_arc, loc, &out);
+    }
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut state_seen = Ax25ConnState::Connected;
+    while std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let g = client_arc.lock().await;
+        if let Some(sess) = g.session_ref(loc) {
+            state_seen = sess.state.clone();
+            if matches!(
+                state_seen,
+                Ax25ConnState::TimerRecovery | Ax25ConnState::Disconnected
+            ) {
+                break;
+            }
+        }
+    }
+    assert!(
+        matches!(state_seen, Ax25ConnState::TimerRecovery | Ax25ConnState::Disconnected),
+        "T1 supervisor never ran after the connect reset (state stayed {state_seen:?}) — the live hang reproduced"
+    );
+}
