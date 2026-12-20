@@ -1329,9 +1329,34 @@ async fn sabm_retry_repeats_then_times_out() {
         retry_payloads[0]["text"], "NOCALL",
         "label names the target"
     );
-    assert!(
-        tx >= 2,
-        "SABM was not retried: only {tx} TX emit(s). events={names:?}"
+    // LIVE REPORT (2026-12-19): "after the last countdown it sends a 4th SABM
+    // and then immediately says connection timeout". N2 caps the frames put on
+    // the air, so N2=3 means exactly 3 attempts: the caller's initial SABM plus
+    // TWO resends from this task. The tick that exhausts the budget gives up
+    // without keying the transmitter, and the last attempt still gets its T1.
+    assert_eq!(
+        tx, 2,
+        "N2=3 must put exactly 3 SABMs on the air (1 initial + 2 resends); this \
+         task sent {tx}. events={names:?}"
+    );
+    let retry_nos: Vec<u64> = retry_payloads
+        .iter()
+        .map(|p| p["retry"].as_u64().unwrap())
+        .collect();
+    let retry_t1s: Vec<u64> = retry_payloads
+        .iter()
+        .map(|p| p["t1_ms"].as_u64().unwrap())
+        .collect();
+    assert_eq!(retry_nos, vec![1, 2, 3], "one countdown per attempt");
+    assert_eq!(
+        retry_t1s,
+        vec![20, 40, 60],
+        "each attempt's window is its own T1 (linear backoff)"
+    );
+    assert_eq!(
+        names.last().map(String::as_str),
+        Some("session-disconnected"),
+        "the exhausted tick must give up WITHOUT transmitting: {names:?}"
     );
     assert!(
         done && state == Ax25ConnState::Disconnected,

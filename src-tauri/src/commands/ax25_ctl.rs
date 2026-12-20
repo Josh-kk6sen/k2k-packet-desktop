@@ -640,11 +640,21 @@ pub(crate) fn spawn_connect_retry(
                 }),
             );
         }
-        for retry_num in 1..=ceiling {
-            let delay_ms = if retry_num == 1 {
+        // The caller already put the first frame on the air, so it counts as
+        // attempt 1. N2 ("Max Retries") caps how many frames go out: the tick
+        // that exhausts it gives up WITHOUT keying the transmitter, because a
+        // frame sent on that tick could never be answered — the timeout is
+        // declared in the same instant. The last real attempt always gets its
+        // full T1 window first.
+        //
+        // DISC is the exception: one best-effort backup, then give up locally
+        // right after (unchanged).
+        let mut attempts: u8 = 1;
+        loop {
+            let delay_ms = if attempts == 1 {
                 t1_ms
             } else {
-                session::kernel_t1_ms(t1_ms, retry_num - 1)
+                session::kernel_t1_ms(t1_ms, attempts.saturating_sub(1))
             };
             tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
             let mut c = client_arc.lock().await;
@@ -655,6 +665,22 @@ pub(crate) fn spawn_connect_retry(
                 if s.state != target.expected_state() {
                     break;
                 }
+            }
+            if !force_after_send && attempts >= ceiling {
+                // Retry budget spent and the last attempt went unanswered.
+                let Some(s) = c.session_mut(loc) else {
+                    break;
+                };
+                s.state = session::Ax25ConnState::Disconnected;
+                s.pending_ns = None;
+                if !s.invisible {
+                    app_handle.emit(
+                        "session-disconnected",
+                        serde_json::json!(
+                        {"tab": loc.index(), "reason": target.timeout_reason()}),
+                    );
+                }
+                break;
             }
             // Clone before mutable borrow to satisfy borrow checker
             let my_call = c.callsign.clone();
@@ -672,6 +698,7 @@ pub(crate) fn spawn_connect_retry(
             };
             let _ = kiss::send_kiss(&mut c, &frame).await;
             crate::session::emit_tx_frame(app_handle.as_ref(), &frame);
+            attempts += 1;
             if force_after_send {
                 // Give up locally right after the single backup DISC.
                 let Some(s) = c.session_mut(loc) else {
@@ -688,34 +715,19 @@ pub(crate) fn spawn_connect_retry(
                 }
                 break;
             }
-            if retry_num >= n2_max {
-                // Kernel: n2count == N2 → disconnect ETIMEDOUT, no further retries
-                let Some(s) = c.session_mut(loc) else {
-                    break;
-                };
-                s.state = session::Ax25ConnState::Disconnected;
-                s.pending_ns = None;
-                if !s.invisible {
-                    app_handle.emit(
-                        "session-disconnected",
-                        serde_json::json!(
-                        {"tab": loc.index(), "reason": target.timeout_reason()}),
-                    );
-                }
-                break;
-            }
-            // Another resend is coming: refresh the indicator for the wait that
-            // follows, so the countdown keeps ticking through the whole cycle
-            // (the backoff grows with each retry).
-            if !invisible {
+            // That attempt is now on the air: show its T1 window counting down.
+            // The window for the attempt just sent is the wait before the next
+            // one, which is exactly what the next loop iteration sleeps.
+            let invisible_now = c.session_ref(loc).map(|s| s.invisible).unwrap_or(true);
+            if !invisible_now {
                 app_handle.emit(
                     "session-retry",
                     serde_json::json!({
                         "tab": loc.index(),
-                        "retry": retry_num + 1,
+                        "retry": attempts,
                         "max": ceiling,
                         "text": label.clone(),
-                        "t1_ms": session::kernel_t1_ms(t1_ms, retry_num),
+                        "t1_ms": session::kernel_t1_ms(t1_ms, attempts.saturating_sub(1)),
                     }),
                 );
             }
