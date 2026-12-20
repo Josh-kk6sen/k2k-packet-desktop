@@ -611,15 +611,35 @@ pub(crate) fn spawn_connect_retry(
     app_handle: std::sync::Arc<dyn crate::kernel::output::KernelOutput>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        // Read T1 and N2 from the client's configured values
-        let (t1_ms, n2_max) = {
+        // Read T1 and N2 from the client's configured values, plus the tab's
+        // label for the retry indicator.
+        let (t1_ms, n2_max, invisible, label) = {
             let c = client_arc.lock().await;
-            (c.ax25.t1_ms, c.ax25.n2_max)
+            let (inv, lab) = match c.session_ref(loc) {
+                Some(s) => (s.invisible, ax25::fmt_call(&s.remote, s.remote_ssid)),
+                None => (true, String::new()),
+            };
+            (c.ax25.t1_ms, c.ax25.n2_max, inv, lab)
         };
         // DISC option C: fire exactly ONE best-effort backup (2 total), then
         // give up locally right after. SABM keeps the full N2 cycle.
         let force_after_send = matches!(target, RetryTarget::Disc);
         let ceiling = if force_after_send { 1 } else { n2_max };
+        // Show the retry/ACK indicator straight away (same as the I-frame send
+        // path): a connect attempt that has not retried yet otherwise looks
+        // like "it tried once and stopped", with no sign a T1 timer is running.
+        if !invisible {
+            app_handle.emit(
+                "session-retry",
+                serde_json::json!({
+                    "tab": loc.index(),
+                    "retry": 1,
+                    "max": ceiling,
+                    "text": label.clone(),
+                    "t1_ms": t1_ms,
+                }),
+            );
+        }
         for retry_num in 1..=ceiling {
             let delay_ms = if retry_num == 1 {
                 t1_ms
@@ -683,6 +703,21 @@ pub(crate) fn spawn_connect_retry(
                     );
                 }
                 break;
+            }
+            // Another resend is coming: refresh the indicator for the wait that
+            // follows, so the countdown keeps ticking through the whole cycle
+            // (the backoff grows with each retry).
+            if !invisible {
+                app_handle.emit(
+                    "session-retry",
+                    serde_json::json!({
+                        "tab": loc.index(),
+                        "retry": retry_num + 1,
+                        "max": ceiling,
+                        "text": label.clone(),
+                        "t1_ms": session::kernel_t1_ms(t1_ms, retry_num),
+                    }),
+                );
             }
         }
         let mut c = client_arc.lock().await;

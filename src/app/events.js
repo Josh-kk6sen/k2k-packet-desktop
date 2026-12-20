@@ -24,6 +24,9 @@ listen("session-connected", (ev) => {
     state.tabs[tab].nr = 0;
     refreshTabBar();
     tabMsg(tab, "sys", `Connected to ${who}`, ev.ts);
+    // A successful connect ends any SABM retry countdown.
+    if (state.retryTimer) { clearInterval(state.retryTimer); state.retryTimer = null; }
+    retryIndicator.className = "retry-indicator";
     if (incoming) {
       // Another station dialed our callsign: flash the tab and ding, but do
       // NOT steal focus — the operator may be mid-QSO on another tab.

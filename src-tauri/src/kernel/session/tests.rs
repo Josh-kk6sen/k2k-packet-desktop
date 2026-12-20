@@ -1208,3 +1208,133 @@ async fn t1_supervisor_survives_the_connect_reset() {
         "T1 supervisor never ran after the connect reset (state stayed {state_seen:?}) — the live hang reproduced"
     );
 }
+
+/// LIVE REPORT (2026-12-19): ":c NOCALL tries once and that is it — should it
+/// not retry a few times and then fail?" This drives the REAL SABM retry task
+/// (`commands::spawn_connect_retry`) against a session left in
+/// AwaitingConnect, like `ax25_connect_impl` leaves it, and requires:
+/// (a) the SABM to be re-sent more than once, and
+/// (b) the session to end Disconnected with the connect-timeout reason.
+#[tokio::test]
+async fn sabm_retry_repeats_then_times_out() {
+    use crate::kernel::output::KernelOutput;
+
+    #[derive(Default)]
+    struct Rec(std::sync::Mutex<Vec<(String, serde_json::Value)>>);
+    impl KernelOutput for Rec {
+        fn emit(&self, event: &str, payload: serde_json::Value) {
+            self.0.lock().unwrap().push((event.to_string(), payload));
+        }
+        fn load_settings(&self) -> Result<Option<crate::settings::AppSettings>, String> {
+            Ok(Some(crate::settings::AppSettings::default()))
+        }
+        fn data_dir(&self) -> std::path::PathBuf {
+            std::env::temp_dir()
+        }
+        fn log_line(&self, _msg: &str) {}
+        fn log_packet(&self, _data: &[u8], _kind: &str) {}
+        fn refresh_bbs_setup(&self) {}
+    }
+
+    let rec = std::sync::Arc::new(Rec::default());
+    let out: Arc<dyn KernelOutput> = rec.clone();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (a, b) = tokio::join!(tokio::net::TcpStream::connect(addr), async {
+        let (s, _) = listener.accept().await.unwrap();
+        s
+    },);
+    let (_read, write) = a.unwrap().into_split();
+    let _keep_connected = b;
+
+    let mut c = TcpClient::new(
+        "test".into(),
+        "board".into(),
+        "127.0.0.1".into(),
+        8001,
+        Protocol::KISS,
+        ClientStream::Tcp(write),
+        "KK6SEN".into(),
+        0,
+        &out,
+        KissTiming::default(),
+    );
+    c.info.connected = true;
+    c.ax25.t1_ms = 20; // tiny so the retry cadence is fast
+    c.ax25.n2_max = 3;
+
+    let mut s = Ax25Session::new(0);
+    s.state = Ax25ConnState::AwaitingConnect; // as ax25_connect_impl leaves it
+    s.remote = "NOCALL".to_string();
+    s.remote_ssid = 0;
+    s.invisible = false;
+    c.info.sessions = vec![s];
+
+    let client_arc = std::sync::Arc::new(tokio::sync::Mutex::new(c));
+    let loc = SessionLoc::Tab(0);
+
+    let h = crate::commands::spawn_connect_retry(
+        crate::commands::RetryTarget::Sabm,
+        client_arc.clone(),
+        loc,
+        out.clone(),
+    );
+    {
+        let mut g = client_arc.lock().await;
+        g.session_mut(loc).unwrap().sabm_handle = Some(h);
+    }
+
+    // 3 retries at 20ms + backoff -> well inside this budget.
+    tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+
+    let events = rec.0.lock().unwrap().clone();
+    let names: Vec<String> = events.iter().map(|(e, _)| e.clone()).collect();
+    let tx = events.iter().filter(|(e, _)| e == "unproto-frame").count();
+    let done = events.iter().any(|(e, p)| {
+        e == "session-disconnected"
+            && p["reason"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Connect timeout")
+    });
+    let state = client_arc
+        .lock()
+        .await
+        .session_ref(loc)
+        .unwrap()
+        .state
+        .clone();
+    println!("events={names:?}");
+    println!("tx_emits={tx} timeout_event={done} final_state={state:?}");
+    // The tab's retry/ACK indicator is driven by `session-retry`; a connect
+    // attempt must publish it (retry 1/N with the T1 countdown) or the user
+    // sees a frozen "Connecting..." with no sign a timer is running.
+    let retry_payloads: Vec<&serde_json::Value> = events
+        .iter()
+        .filter(|(e, _)| e == "session-retry")
+        .map(|(_, p)| p)
+        .collect();
+    println!("retry_events={retry_payloads:?}");
+    assert!(
+        !retry_payloads.is_empty(),
+        "no session-retry indicator emitted for the connect attempt"
+    );
+    assert_eq!(
+        retry_payloads[0]["retry"], 1,
+        "first countdown is attempt 1"
+    );
+    assert_eq!(retry_payloads[0]["max"], 3, "max is N2");
+    assert_eq!(
+        retry_payloads[0]["text"], "NOCALL",
+        "label names the target"
+    );
+    assert!(
+        tx >= 2,
+        "SABM was not retried: only {tx} TX emit(s). events={names:?}"
+    );
+    assert!(
+        done && state == Ax25ConnState::Disconnected,
+        "no connect timeout: timeout_event={done} final_state={state:?}"
+    );
+}
